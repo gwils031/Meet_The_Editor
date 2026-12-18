@@ -106,9 +106,10 @@ function formatFriendlyError(providerLabel: string, err: unknown): Error {
 }
 
 // Quota-aware free-tier pools (matching Google AI Studio free-tier limits:
-// gemini-4-hydrogen: 20 RPD high quality; gemini-3.5-flash-lite & 3.1-flash-lite: 500 RPD each)
+// gemini-4-hydrogen & 3.8-flash: 20 RPD full reasoning; 3.5-flash-lite & 3.1-flash-lite: 500 RPD each)
 const GEMINI_FREE_FALLBACK_REASONING = [
   'gemini-4-hydrogen',
+  'gemini-3.8-flash',
   'gemini-3.5-flash-lite',
   'gemini-3.1-flash-lite'
 ];
@@ -173,6 +174,7 @@ async function streamGeminiInteraction(
   try {
     const stream = await Promise.race([streamPromise, timeoutPromise]);
     let collected = '';
+    let currentStepType: string | undefined;
     let lastProgressAt = 0;
 
     for await (const event of stream) {
@@ -181,14 +183,20 @@ async function streamGeminiInteraction(
       }
       if (event.event_type === 'step.start') {
         const stepType = (event as { step?: { type?: string } }).step?.type;
+        currentStepType = stepType;
         if (stepType === 'thought') {
           options?.onProgress?.({ stage: 'thinking', model });
         } else if (stepType === 'model_output') {
-          options?.onProgress?.({ stage: 'streaming', model, charsReceived: collected.length });
+          collected = '';
+          options?.onProgress?.({ stage: 'streaming', model, charsReceived: 0 });
         }
       } else if (event.event_type === 'step.delta') {
         const delta = (event as { delta?: { type?: string; text?: string } }).delta;
-        if (delta?.type === 'text' && typeof delta.text === 'string') {
+        if (
+          delta?.type === 'text' &&
+          typeof delta.text === 'string' &&
+          currentStepType !== 'thought'
+        ) {
           collected += delta.text;
           const now = Date.now();
           if (now - lastProgressAt > 180) {
@@ -201,7 +209,7 @@ async function streamGeminiInteraction(
       } else if (event.event_type === 'interaction.completed') {
         const outputText = (event as { interaction?: { output_text?: string } }).interaction
           ?.output_text;
-        if (!collected && outputText) {
+        if (outputText && outputText.trim().length > 0) {
           collected = outputText;
         }
       }
@@ -414,10 +422,12 @@ export async function verifyContinuityWithDecision2(
   config: AIConfig,
   candidates: ContinuityCandidateForVerification[],
   options?: Pick<RunAIOptions, 'onProgress' | 'signal'>
-): Promise<Set<string>> {
-  const accepted = new Set(candidates.map((c) => c.id));
+): Promise<Map<string, 'must-check' | 'note'>> {
+  const verdict = new Map<string, 'must-check' | 'note'>(
+    candidates.map((c) => [c.id, 'must-check'])
+  );
   if (config.provider !== 'gemini' || !config.apiKey.trim() || candidates.length === 0) {
-    return accepted;
+    return verdict;
   }
 
   try {
@@ -430,7 +440,7 @@ export async function verifyContinuityWithDecision2(
     const ai = new GoogleGenAI({ apiKey: config.apiKey.trim(), apiVersion: 'v1beta' });
     const results = await Promise.all(
       candidates.map(async (c) => {
-        if (options?.signal?.aborted) return { id: c.id, keep: true };
+        if (options?.signal?.aborted) return { id: c.id, severity: 'must-check' as const };
         const contextNote = c.worldNotes?.trim() ? `\nAuthor's Context/Rules: ${c.worldNotes.trim()}` : '';
         const input = `Manuscript Type: ${c.bookType} (${c.genre})${contextNote}
 
@@ -468,23 +478,32 @@ ${c.summary}`;
           const pMismatch = q1?.type === 'noul' ? q1.noul : 1;
           const pExplicitPlotBeat = q2?.type === 'noul' ? q2.noul : 0;
 
-          // Keep real detail mismatches; only drop obvious garbage or explicitly narrated changes
-          return { id: c.id, keep: pMismatch >= 0.4 && pExplicitPlotBeat < 0.82 };
+          console.info(
+            `[Folio Decision-2] "${c.earlierPhrase}" vs "${c.currentPhrase}" -> pMismatch=${pMismatch.toFixed(2)}, pExplicitPlotBeat=${pExplicitPlotBeat.toFixed(2)}`
+          );
+
+          // Drop ONLY clearly unrelated pairs or unmistakably narrated plot twists;
+          // use calibrated probability to rank severity ('must-check' vs 'note') instead of over-deleting!
+          if (pMismatch < 0.22 || pExplicitPlotBeat >= 0.88) {
+            return { id: c.id, severity: null };
+          }
+          const severity: 'must-check' | 'note' =
+            pMismatch >= 0.55 && pExplicitPlotBeat < 0.55 ? 'must-check' : 'note';
+          return { id: c.id, severity };
         } catch {
-          // Fail open on individual decision error
-          return { id: c.id, keep: true };
+          return { id: c.id, severity: 'must-check' as const };
         }
       })
     );
 
-    accepted.clear();
+    verdict.clear();
     for (const r of results) {
-      if (r.keep) accepted.add(r.id);
+      if (r.severity) verdict.set(r.id, r.severity);
     }
-    return accepted;
+    return verdict;
   } catch (err) {
     console.warn('[Folio AI] gemini-decision-2 verification skipped:', err);
-    return accepted;
+    return verdict;
   }
 }
 

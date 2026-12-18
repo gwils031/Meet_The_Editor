@@ -95,10 +95,18 @@ export default function App() {
   const [isDark, setIsDark] = useState<boolean>(() => loadTheme());
   const [aiConfig, setAIConfig] = useState<AIConfig>(() => {
     const loaded = loadAIConfig();
-    if (loaded.provider === 'gemini' && loaded.fastModel === 'gemini-4-hydrogen') {
-      const upgraded = { ...loaded, fastModel: 'gemini-3.5-flash-lite' };
-      saveAIConfig(upgraded);
-      return upgraded;
+    if (loaded.provider === 'gemini') {
+      const nextFast =
+        loaded.fastModel === 'gemini-4-hydrogen' ? 'gemini-3.5-flash-lite' : loaded.fastModel;
+      const nextReasoning =
+        loaded.reasoningModel === 'gemini-4-neon' || loaded.reasoningModel === 'gemini-4-carbon'
+          ? 'gemini-4-hydrogen'
+          : loaded.reasoningModel;
+      if (nextFast !== loaded.fastModel || nextReasoning !== loaded.reasoningModel) {
+        const upgraded = { ...loaded, fastModel: nextFast, reasoningModel: nextReasoning };
+        saveAIConfig(upgraded);
+        return upgraded;
+      }
     }
     return loaded;
   });

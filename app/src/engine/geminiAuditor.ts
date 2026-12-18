@@ -1,3 +1,4 @@
+import { jsonrepair } from 'jsonrepair';
 import type {
   AIConfig,
   BookProject,
@@ -27,15 +28,74 @@ function parseJsonResponse<T>(raw: string | null | undefined): T {
   const trimmed = raw.trim();
   const fenced = trimmed.match(/```(?:json)?\s*([\s\S]*?)```/i);
   const candidate = fenced ? fenced[1].trim() : trimmed;
-  try {
-    return JSON.parse(candidate) as T;
-  } catch {
-    const firstBrace = candidate.indexOf('{');
-    const lastBrace = candidate.lastIndexOf('}');
-    if (firstBrace !== -1 && lastBrace > firstBrace) {
-      return JSON.parse(candidate.slice(firstBrace, lastBrace + 1)) as T;
+
+  const tryParse = (str: string): T | null => {
+    try {
+      return JSON.parse(str) as T;
+    } catch {
+      return null;
     }
-    throw new Error('AI returned malformed JSON. Please try scanning again.');
+  };
+
+  // 1. Direct parse
+  const direct = tryParse(candidate);
+  if (direct !== null) return direct;
+
+  // 2. Extract outermost { ... } (or from first { to end if truncated)
+  const firstBrace = candidate.indexOf('{');
+  const lastBrace = candidate.lastIndexOf('}');
+  const slice =
+    firstBrace !== -1
+      ? lastBrace > firstBrace
+        ? candidate.slice(firstBrace, lastBrace + 1)
+        : candidate.slice(firstBrace)
+      : candidate;
+
+  const fromSlice = tryParse(slice);
+  if (fromSlice !== null) return fromSlice;
+
+  // 3. Industry-standard jsonrepair (handles missing commas, unescaped quotes, truncation, trailing commas)
+  try {
+    const repaired = jsonrepair(slice);
+    return JSON.parse(repaired) as T;
+  } catch (err) {
+    console.error(
+      '[Folio AI] JSON parse & jsonrepair failed:',
+      err,
+      'Preview:',
+      slice.slice(0, 500)
+    );
+    const reason = err instanceof Error ? err.message : 'Invalid JSON syntax';
+    throw new Error(`AI returned unreadable JSON (${reason.slice(0, 90)}).`);
+  }
+}
+
+async function runAndParseJson<T>(
+  config: AIConfig,
+  tier: 'fast' | 'reasoning',
+  systemInstruction: string,
+  userPrompt: string,
+  options?: RunAIOptions
+): Promise<T> {
+  const firstRaw = await runAIText(config, tier, systemInstruction, userPrompt, options);
+  try {
+    return parseJsonResponse<T>(firstRaw);
+  } catch (parseErr) {
+    if (options?.signal?.aborted) throw parseErr;
+    console.warn('[Folio AI] Malformed JSON on first attempt, retrying once:', parseErr);
+    options?.onProgress?.({
+      stage: 'fallback',
+      model: tier === 'fast' ? config.fastModel : config.reasoningModel,
+      note: 'AI returned malformed JSON — retrying cleanly…'
+    });
+    const retryRaw = await runAIText(
+      config,
+      tier,
+      `${systemInstruction}\n\nCRITICAL: Return strictly valid RFC 8259 JSON. Escape all interior double quotes as \\" or use single quotes inside string values.`,
+      userPrompt,
+      options
+    );
+    return parseJsonResponse<T>(retryRaw);
   }
 }
 
@@ -815,7 +875,7 @@ async function filterConflictsWithDecisionVerifier(
   options?: Pick<RunAIOptions, 'onProgress' | 'signal'>
 ): Promise<ContinuityConflict[]> {
   if (conflicts.length === 0 || config.provider !== 'gemini') return conflicts;
-  const acceptedIds = await verifyContinuityWithDecision2(
+  const verdicts = await verifyContinuityWithDecision2(
     config,
     conflicts.map((c) => ({
       id: c.id,
@@ -832,7 +892,12 @@ async function filterConflictsWithDecisionVerifier(
     })),
     options
   );
-  return conflicts.filter((c) => acceptedIds.has(c.id));
+  return conflicts
+    .filter((c) => verdicts.has(c.id))
+    .map((c) => ({
+      ...c,
+      severity: verdicts.get(c.id) ?? c.severity
+    }));
 }
 
 /**
@@ -852,7 +917,11 @@ export async function runFullManuscriptScan(
   const ctx = buildSmartManuscriptContext(book);
   const stage1Sys = `${STORY_BIBLE_AND_PLOT_SYSTEM_BASE}${buildSummaryCacheInstruction(ctx.fullTextChapters)}`;
 
-  const stage1Raw = await runAIText(
+  const stage1Parsed = await runAndParseJson<{
+    entities?: RawEntity[];
+    plotThreads?: RawPlotThread[];
+    chapterSummaries?: IncomingChapterSummary[];
+  }>(
     config,
     'fast',
     stage1Sys,
@@ -869,12 +938,6 @@ export async function runFullManuscriptScan(
     }
   );
 
-  const stage1Parsed = parseJsonResponse<{
-    entities?: RawEntity[];
-    plotThreads?: RawPlotThread[];
-    chapterSummaries?: IncomingChapterSummary[];
-  }>(stage1Raw);
-
   const entities = mapRawEntities(stage1Parsed.entities, book);
   const plotThreads = mapRawPlotThreads(stage1Parsed.plotThreads);
   const chapterSummaries = stage1Parsed.chapterSummaries ?? [];
@@ -890,7 +953,9 @@ export async function runFullManuscriptScan(
     .join('\n');
 
   const contCtx = buildContinuityManuscriptContext(book);
-  const stage2Raw = await runAIText(
+  const stage2Parsed = await runAndParseJson<{
+    conflicts?: RawConflict[];
+  }>(
     config,
     'reasoning',
     CONTINUITY_SYSTEM_BASE,
@@ -906,10 +971,6 @@ export async function runFullManuscriptScan(
       signal: options?.signal
     }
   );
-
-  const stage2Parsed = parseJsonResponse<{
-    conflicts?: RawConflict[];
-  }>(stage2Raw);
 
   const groundedConflicts = mapRawConflicts(stage2Parsed.conflicts, book, combinedEntities);
   const conflicts = await filterConflictsWithDecisionVerifier(

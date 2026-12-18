@@ -31,7 +31,12 @@ import { SettingsView } from './components/SettingsView';
 import { StoryBibleView } from './components/StoryBibleView';
 import { WebChatBridgeModal } from './components/WebChatBridgeModal';
 import { WriteView } from './components/WriteView';
-import { isAIConfigured, PROVIDER_PRESETS, type AIProgressEvent } from './engine/aiClient';
+import {
+  isAIConfigured,
+  PROVIDER_PRESETS,
+  registerAICancelHandler,
+  type AIProgressEvent
+} from './engine/aiClient';
 import { applyChapterSummariesToBook, isChapterCacheValid } from './engine/chapterCache';
 import {
   exportAnnotatedDocx,
@@ -750,6 +755,11 @@ export default function App() {
     setAiBusy(null);
     setAiBanner({ tone: 'error', message: 'Scan cancelled.' });
   };
+
+  useEffect(() => {
+    registerAICancelHandler(aiBusy ? handleCancelAI : null);
+    return () => registerAICancelHandler(null);
+  }, [aiBusy]);
 
   const mergeStoryBibleEntities = (
     existing: StoryBibleEntity[],

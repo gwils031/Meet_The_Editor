@@ -1,6 +1,54 @@
 import { GoogleGenAI } from '@google/genai';
 import type { AIConfig, AIProvider } from '../types';
 
+export interface AIActivitySnapshot {
+  activeCount: number;
+  canCancel: boolean;
+}
+
+let activeAICalls = 0;
+let activeCancelHandler: (() => void) | null = null;
+let aiActivitySnapshot: AIActivitySnapshot = { activeCount: 0, canCancel: false };
+const aiActivityListeners = new Set<() => void>();
+
+function emitAIActivity(): void {
+  aiActivitySnapshot = {
+    activeCount: activeAICalls,
+    canCancel: activeCancelHandler !== null
+  };
+  aiActivityListeners.forEach((listener) => listener());
+}
+
+function beginAIActivity(): void {
+  activeAICalls += 1;
+  emitAIActivity();
+}
+
+function endAIActivity(): void {
+  activeAICalls = Math.max(0, activeAICalls - 1);
+  emitAIActivity();
+}
+
+export function subscribeAIActivity(listener: () => void): () => void {
+  aiActivityListeners.add(listener);
+  return () => {
+    aiActivityListeners.delete(listener);
+  };
+}
+
+export function getAIActivitySnapshot(): AIActivitySnapshot {
+  return aiActivitySnapshot;
+}
+
+export function registerAICancelHandler(handler: (() => void) | null): void {
+  activeCancelHandler = handler;
+  emitAIActivity();
+}
+
+export function cancelActiveAI(): void {
+  activeCancelHandler?.();
+}
+
 export interface AIProgressEvent {
   stage: 'connecting' | 'thinking' | 'streaming' | 'fallback';
   model: string;
@@ -349,6 +397,21 @@ export async function runAIText(
   userPrompt: string,
   options?: RunAIOptions
 ): Promise<string> {
+  beginAIActivity();
+  try {
+    return await runAITextInternal(config, tier, systemInstruction, userPrompt, options);
+  } finally {
+    endAIActivity();
+  }
+}
+
+async function runAITextInternal(
+  config: AIConfig,
+  tier: 'fast' | 'reasoning',
+  systemInstruction: string,
+  userPrompt: string,
+  options?: RunAIOptions
+): Promise<string> {
   const model = tier === 'fast' ? config.fastModel : config.reasoningModel;
 
   if (config.provider === 'gemini') {
@@ -486,6 +549,7 @@ export async function verifyContinuityWithDecision2(
     return verdict;
   }
 
+  beginAIActivity();
   try {
     options?.onProgress?.({
       stage: 'thinking',
@@ -557,6 +621,8 @@ export async function verifyContinuityWithDecision2(
   } catch (err) {
     console.warn('[Folio AI] gemini-decision-2 verification skipped:', err);
     return verdict;
+  } finally {
+    endAIActivity();
   }
 }
 

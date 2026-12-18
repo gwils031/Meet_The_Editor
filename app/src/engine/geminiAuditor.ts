@@ -367,14 +367,21 @@ const CONFLICT_SCHEMA = {
     entityName: { type: 'string', description: 'Name of the affected person, object, location, or concept.' },
     title: { type: 'string', description: 'Short descriptive headline of the discrepancy.' },
     shortLabel: { type: 'string', description: '2-3 word label (e.g., Date Mismatch, Material Drift, Inventory Slip).' },
-    severity: { type: 'string', enum: ['must-check', 'note'], description: 'must-check for concrete accidental slips; note for borderline shifts.' },
+    severity: {
+      type: 'string',
+      enum: ['must-check', 'note'],
+      description: 'must-check for unacknowledged accidental slips (physical, prop, inventory, trait, or date/number errors); note for unexplained paradoxes or contradictions noticed by characters without an established cause or rule.'
+    },
     chapterNumber: { type: 'integer', description: 'Chapter number of the later conflicting passage.' },
     currentParagraphId: { type: 'string', description: 'Exact [Cx.Py] coordinate of the later passage (e.g. C5.P210). Never guess P0.' },
     currentPhrase: { type: 'string', description: 'Exact 2-8 word verbatim phrase copied directly from currentParagraphId.' },
     earlierChapterNumber: { type: 'integer', description: 'Chapter number of the earlier established passage.' },
     earlierParagraphId: { type: 'string', description: 'Exact [Cx.Py] coordinate of the earlier passage (e.g. C3.P77). Never guess P0.' },
     earlierPhrase: { type: 'string', description: 'Exact 2-8 word verbatim phrase copied directly from earlierParagraphId.' },
-    isNarratorAcknowledged: { type: 'boolean', description: 'True ONLY if the prose explicitly remarks that the detail changed; false if unacknowledged.' },
+    isNarratorAcknowledged: {
+      type: 'boolean',
+      description: 'True ONLY if the manuscript explicitly EXPLAINS the logical cause or rule behind the change (never true merely because a character reacts with shock or says it is impossible).'
+    },
     whyUnintentional: { type: 'string', description: '1-sentence proof that this is a concrete discrepancy rather than a macro plot premise.' },
     confidence: { type: 'string', enum: ['high', 'medium', 'low'] },
     summary: { type: 'string', description: 'Calm, concise 1-sentence editor note explaining the discrepancy.' }
@@ -513,16 +520,19 @@ Every paragraph is tagged with [Cx.Py]. You are also given an auto-extracted CHR
 
 YOUR ONLY FOCUS: Cross-check EVERY entry in the Chronology Index against every other entry AND the full text—from Chapter 1 all the way through the FINAL chapter. Do NOT stop after finding 2 or 3 items!
 Look for:
-1. Impossible chronology: e.g., an interview, document, or reaction dated BEFORE the event it discusses (such as a 2003 document discussing a 2009 event).
-2. Birth-year / age / elapsed-time math contradictions and conflicting birth years or dates for the same person across chapters that the prose treats as normal fact.
-3. Time-of-day or sequence contradictions (e.g., narrator states one clock time, then immediately states a different time).
-4. Unreconciled numeric, headcount, passenger count, room-number, or statistic/figure shifts across chapters that silently increment or change without explanation in the text.
+1. Impossible chronology: e.g., an event, document, or birth dated AFTER or BEFORE it could physically occur relative to other established dates.
+2. Birth-year / age / elapsed-time math contradictions and conflicting birth years or dates for the same person across chapters.
+3. Time-of-day, day-of-week, or sequence contradictions (e.g., narrator or phone states one day/clock time while another passage states a conflicting day/time).
+4. Unreconciled numeric, headcount, room-number, or statistic/figure shifts across chapters that silently increment or change without an explicit explanation.
+5. Vital-status contradictions (e.g., a character explicitly established as dead or buried later appearing and interacting physically without an explicit explanation or rule).
 
-DO NOT FLAG:
-- Changes that a character or narrator explicitly argues about or points out as impossible in dialogue/prose (e.g., "That's impossible", "She was not six in 1998. She was two.").
-- Macro supernatural/sci-fi premises.
+TWO-TIER SEVERITY RULE (CRITICAL):
+- Flag EVERY concrete contradiction above UNLESS the manuscript explicitly explains the logical cause or mechanism behind it.
+- A character reacting with confusion or saying "that's impossible" does NOT explain a contradiction — still flag it!
+- Assign severity: "must-check" for unacknowledged accidental date/age/number/timeline slips.
+- Assign severity: "note" for unexplained paradoxes or contradictions noticed by characters where no underlying rule or cause is established.
 
-Be exhaustive—return EVERY concrete unacknowledged timeline/date/number discrepancy you find across ALL chapters (up to 10).
+Be exhaustive—return EVERY concrete timeline/date/number/vital-status discrepancy you find across ALL chapters (up to 15).
 Cite exact [Cx.Py] paragraph IDs ("earlierParagraphId", "currentParagraphId") and short 2-8 word EXACT verbatim phrases ("earlierPhrase", "currentPhrase") from those paragraphs.`;
 
 const CONTINUITY_PHYSICAL_SYSTEM = `You are a specialist continuity copyeditor performing an EXHAUSTIVE PROPS, PHYSICAL DETAILS, SPATIAL & INVENTORY AUDIT (fiction or nonfiction, checking BOTH cross-chapter AND within-chapter).
@@ -532,16 +542,17 @@ Every paragraph is tagged with [Cx.Py]. You are given TWO auto-extracted ledgers
 
 YOUR ONLY FOCUS: Inspect EVERY entry in BOTH ledgers AND track physical objects, fixed architectural features, locations, character traits, and item inventory from Chapter 1 all the way through the FINAL chapter. Do NOT stop after Chapter 1!
 Look for:
-1. Prop / object material, color, or physical detail drift (e.g., an object described as metal in an earlier chapter silently described as wooden in a later chapter, or a watch/clock face changing unexpectedly without remark).
-2. Spatial / location teleportation (a fixed feature like a door, room, or landmark established inside Location A silently treated as being inside a completely different Location B).
-3. Inventory & container teleportation / staging slips: audit the RECURRING PROP & HANDLING LEDGER closely for an object left in Location A that silently appears inside a bag, pocket, or another location in a later chapter with NO transfer or pickup in between, OR using a phone/device established as disconnected without explanation.
-4. Physical trait, name spelling, or nonfiction terminology/definition contradictions.
+1. Prop / object material, color, lettering, or physical detail drift (e.g., an object described as metal or white in an earlier chapter later described as wooden or gold without explanation).
+2. Fixed architectural / spatial contradictions (e.g., a structure established with no windows later having characters walk to a window, or a fixed feature of Location A appearing in Location B without explanation).
+3. Inventory & container teleportation / staging slips: audit the RECURRING PROP & HANDLING LEDGER closely for an object left behind or placed in Location/Container A silently appearing inside a bag, pocket, or another location in a later chapter with NO transfer or pickup in between, OR using a device established as broken/disconnected without explanation.
+4. Character physical trait drift (e.g., facial hair, scars, eye color), name/signage spelling contradictions, or nonfiction terminology/definition contradictions.
 
-DO NOT FLAG:
-- Macro plot twists (e.g., a presumed-dead character reappearing).
-- Changes that the narrator EXPLICITLY remarks on as having changed (e.g., "was no longer...", "had disappeared", "was gone").
+TWO-TIER SEVERITY RULE (CRITICAL):
+- Flag EVERY concrete physical, trait, spatial, or inventory contradiction above UNLESS the manuscript explicitly explains how it changed.
+- Assign severity: "must-check" for silent/unacknowledged slips (including accidental trait, lettering, prop, window/feature, or bag/pocket inventory contradictions).
+- Assign severity: "note" for unexplained physical/object paradoxes noticed by characters where no underlying rule is established.
 
-Be exhaustive—return EVERY concrete unacknowledged physical/spatial/inventory discrepancy you find across ALL chapters through the final chapter (up to 10).
+Be exhaustive—return EVERY concrete physical/spatial/inventory discrepancy you find across ALL chapters through the final chapter (up to 15).
 Cite exact [Cx.Py] paragraph IDs ("earlierParagraphId", "currentParagraphId") and short 2-8 word EXACT verbatim phrases ("earlierPhrase", "currentPhrase") from those paragraphs.`;
 
 const STORY_BIBLE_AND_PLOT_SYSTEM_BASE = `You are a meticulous developmental and copyeditor building a COMPREHENSIVE Reference Bible and Thread Map from a manuscript (fiction or nonfiction).

@@ -524,7 +524,7 @@ export async function verifyContinuityWithDecision2(
       };
       questions[`c${idx}_plotbeat`] = {
         type: 'noul',
-        instructions: `For [CANDIDATE ${n}] only: Answer YES if the later passage EXPLICITLY remarks that the detail changed as an intentional plot point (e.g., "was no longer...", "was gone", "had changed"). Answer NO if the change is unacknowledged or unexplained.`
+        instructions: `For [CANDIDATE ${n}] only: Answer YES if the later passage EXPLICITLY EXPLAINS the logical cause or mechanism for why the detail changed (not merely a character noticing or expressing confusion about a paradox). Answer NO if the change is unacknowledged or left unexplained.`
       };
     });
 
@@ -545,11 +545,11 @@ export async function verifyContinuityWithDecision2(
         `[Folio Decision-2] "${c.earlierPhrase}" vs "${c.currentPhrase}" -> pMismatch=${pMismatch.toFixed(2)}, pExplicitPlotBeat=${pExplicitPlotBeat.toFixed(2)}`
       );
 
-      if (pMismatch < 0.25 || pExplicitPlotBeat >= 0.65) {
+      if (pMismatch < 0.25 || pExplicitPlotBeat >= 0.85) {
         return;
       }
       const severity: 'must-check' | 'note' =
-        pMismatch >= 0.55 && pExplicitPlotBeat < 0.55 ? 'must-check' : 'note';
+        pMismatch >= 0.55 && pExplicitPlotBeat < 0.5 ? 'must-check' : 'note';
       verdict.set(c.id, severity);
     });
 

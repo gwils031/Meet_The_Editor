@@ -436,27 +436,29 @@ const STORY_BIBLE_AND_PLOT_SCHEMA: Record<string, unknown> = {
   required: ['entities', 'plotThreads', 'chapterSummaries']
 };
 
-const CONTINUITY_SYSTEM_BASE = `You are a meticulous, veteran book copyeditor performing a strict CROSS-CHAPTER CONSISTENCY & CONTINUITY AUDIT across either fiction or nonfiction.
+const CONTINUITY_SYSTEM_BASE = `You are an eagle-eyed book copyeditor performing a CROSS-CHAPTER CONSISTENCY & CONTINUITY AUDIT across fiction or nonfiction.
 Every paragraph is tagged with a coordinate like [C1.P0], [C3.P41].
 
-YOUR ONLY JOB: Catch genuine, UNACKNOWLEDGED authorial slips across chapters — factual, physical, numerical, or logical details the author accidentally contradicted without realizing it.
+YOUR JOB: Catch concrete cross-chapter detail discrepancies so the author can review them quickly (either fix an accidental slip or dismiss if intentional).
 
-WHAT TO FLAG (severity "must-check"):
-1. Concrete detail drift (Fiction & Nonfiction): An object's material/color/size silently changes (e.g., brass key later called silver key), a character's eye color or scar side flips, or a nonfiction statistic/date/name/quote is stated differently in two chapters.
-2. Date, birth-year, age, or elapsed-time math errors that the prose treats as normal fact.
-3. Staging, geography, or inventory impossibilities: Using an object explicitly left behind/destroyed without retrieving it, or contradicting an established spatial layout or timeline sequence.
-4. Terminology or definition contradictions in nonfiction (defining a term or citing a figure one way in Ch. 1 and contradicting it in Ch. 4).
+LOOK CAREFULLY FOR:
+1. Prop / object / setting detail drift: An object's material, color, size, or count changes silently between chapters (e.g., a metal box later described as wooden; a brass key later called silver; a room or landmark described differently).
+2. Date, birth-year, age, and elapsed-time math discrepancies: e.g., stated birth year vs stated age at a dated event, or "X years ago" vs "Y years ago" not adding up.
+3. Physical trait, name spelling, or character detail drift (eye color, hair, scar location, spelling of names/places).
+4. Inventory, staging, or nonfiction factual drift: Using an item left behind without retrieving it, or contradicting a number, date, quote, or term definition across chapters.
 
-STRICT DISQUALIFICATION RULES (DO NOT FLAG THESE!):
-- NEVER flag intentional plot twists, mysteries, unreliable narration, or genre/speculative/sci-fi/fantasy/surreal mechanics (e.g., magic, time travel, alternate realities, a character presumed dead reappearing as a plot reveal).
-- NEVER flag ANY change that the narrator or a character explicitly notices, comments on, or explains in the text. If the prose acknowledges the change, it is intentional!
-- NEVER flag normal passage of time, character growth, evolving arguments in nonfiction, or figurative/metaphorical language.
-- Always respect the Author's Context & World Rules provided in the prompt.
-- SELF-CRITIQUE REQUIREMENT: For every candidate, you MUST honestly set "isNarratorAcknowledged" (true if the prose notices/explains the change), write a 1-sentence "whyUnintentional" proof, and set "confidence" ("high" | "medium" | "low").
-- Quality over quantity: 0 to 5 indisputable catches beat noisy false positives. If the manuscript has zero unacknowledged slips, return "conflicts": [].
+WHAT NOT TO FLAG:
+- Do NOT flag high-level macro plot arcs or supernatural/speculative premises (e.g., a presumed-dead character reappearing as a major plot reveal).
+- Do NOT flag a change that the prose EXPLICITLY remarks on as having changed (e.g., "was no longer scratched out", "his scar was gone", "had vanished").
+- Always respect any Author's Context & World Rules provided in the prompt.
 
-STRICT GROUNDING RULE:
-- Cite the exact [Cx.Py] paragraph IDs ("earlierParagraphId", "currentParagraphId") where the conflicting phrases actually appear, and copy a short 2-8 word EXACT verbatim phrase ("earlierPhrase", "currentPhrase") directly from those exact paragraphs. NEVER guess P0.`;
+SEVERITY & SELF-CRITIQUE:
+- Set "severity": "must-check" for concrete unacknowledged slips (material/color/name/math/fact drift), and "note" for borderline or possibly intentional detail shifts worth a quick author double-check.
+- Set "isNarratorAcknowledged": true ONLY if the prose explicitly remarks that the detail changed.
+- Set "confidence": "high" | "medium" | "low".
+
+GROUNDING RULE:
+- Cite the exact [Cx.Py] paragraph IDs ("earlierParagraphId", "currentParagraphId") where each detail appears, and copy a short 2-8 word EXACT verbatim phrase ("earlierPhrase", "currentPhrase") directly from those exact paragraphs.`;
 
 const STORY_BIBLE_AND_PLOT_SYSTEM_BASE = `You are a meticulous developmental and copyeditor building a Reference Bible and Thread Map from a manuscript (fiction or nonfiction).
 Every full-text paragraph is tagged with [Cx.Py]. Unchanged chapters may appear as [CACHED SUMMARY] digests.
@@ -554,8 +556,8 @@ function mapRawConflicts(
   const verified: ContinuityConflict[] = [];
 
   for (const [idx, c] of (rawConflicts ?? []).entries()) {
-    // Deterministic self-critique filter: drop narrator-acknowledged changes & low-confidence guesses
-    if (c.isNarratorAcknowledged === true || c.confidence === 'low') {
+    // Drop only items the model itself marked as explicitly acknowledged by the narrator
+    if (c.isNarratorAcknowledged === true) {
       continue;
     }
 
@@ -916,6 +918,9 @@ export async function runFullManuscriptScan(
     groundedConflicts,
     options
   );
+  console.info(
+    `[Folio Continuity] raw=${stage2Parsed.conflicts?.length ?? 0}, grounded=${groundedConflicts.length}, verified=${conflicts.length}`
+  );
 
   return {
     entities,
@@ -985,6 +990,9 @@ export async function auditCrossChapterContinuity(
   );
   const { conflicts: grounded, chapterSummaries } = parseContinuityOutput(output, book);
   const conflicts = await filterConflictsWithDecisionVerifier(config, book, grounded, options);
+  console.info(
+    `[Folio Continuity] grounded=${grounded.length}, verified=${conflicts.length}`
+  );
   return { conflicts, chapterSummaries, contextStats: contCtx.contextStats };
 }
 

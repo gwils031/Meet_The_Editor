@@ -450,26 +450,26 @@ ${c.summary}`;
             model: 'gemini-decision-2',
             input,
             questions: {
-              genuine_contradiction: {
+              real_mismatch: {
                 type: 'noul',
                 instructions:
-                  'Do these two passages genuinely contradict each other in fact, detail, date, number, physical trait, or logic?'
+                  'Do the two flagged phrases genuinely differ or conflict in a concrete detail (material, color, date, age, number, location, physical trait, or fact)?'
               },
-              unintentional_error: {
+              explicitly_explained_plot_beat: {
                 type: 'noul',
                 instructions:
-                  'Is this discrepancy likely an UNINTENTIONAL authorial slip/error rather than an intentional plot twist, supernatural/sci-fi event, normal passage of time, or a change that the narrator/character explicitly notices and comments on?'
+                  'Does the later passage EXPLICITLY state or remark that this detail changed as an intentional plot point (e.g., "was no longer...", "had disappeared", "had changed")?'
               }
             }
           });
 
-          const q1 = decision.answers?.genuine_contradiction;
-          const q2 = decision.answers?.unintentional_error;
-          const pGenuine = q1?.type === 'noul' ? q1.noul : 1;
-          const pUnintentional = q2?.type === 'noul' ? q2.noul : 1;
+          const q1 = decision.answers?.real_mismatch;
+          const q2 = decision.answers?.explicitly_explained_plot_beat;
+          const pMismatch = q1?.type === 'noul' ? q1.noul : 1;
+          const pExplicitPlotBeat = q2?.type === 'noul' ? q2.noul : 0;
 
-          // Keep only candidates that are both a genuine contradiction and likely unintentional
-          return { id: c.id, keep: pGenuine >= 0.55 && pUnintentional >= 0.48 };
+          // Keep real detail mismatches; only drop obvious garbage or explicitly narrated changes
+          return { id: c.id, keep: pMismatch >= 0.4 && pExplicitPlotBeat < 0.82 };
         } catch {
           // Fail open on individual decision error
           return { id: c.id, keep: true };

@@ -12,7 +12,7 @@ export interface RunAIOptions {
   /** Optional JSON Schema enforced natively by Gemini Interactions API `response_format`. */
   jsonSchema?: Record<string, unknown>;
   /** Thinking depth for Gemini 4 / 3.5 models (defaults to 'medium' for reasoning, 'low' for fast). */
-  thinkingLevel?: 'low' | 'medium';
+  thinkingLevel?: 'low' | 'medium' | 'high';
   /** Real-time progress updates (thinking, streaming bytes, model fallback). */
   onProgress?: (event: AIProgressEvent) => void;
   /** Allows cancelling an in-flight request cleanly. */
@@ -118,9 +118,11 @@ const GEMINI_FREE_FALLBACK_REASONING = [
 
 const GEMINI_FREE_FALLBACK_FAST = [
   'gemini-3.5-flash-lite',
-  'gemini-3.1-flash-lite',
   'gemini-3.8-flash',
-  'gemini-4-hydrogen'
+  'gemini-3.6-flash',
+  'gemini-3-flash',
+  'gemini-4-hydrogen',
+  'gemini-3.1-flash-lite'
 ];
 
 // In-memory cooldown tracker so we never hammer a model that just returned 429 or 503
@@ -150,7 +152,7 @@ function markModelCooldown(model: string, msg: string): void {
 async function streamGeminiInteraction(
   ai: GoogleGenAI,
   model: string,
-  thinkingLevel: 'low' | 'medium',
+  thinkingLevel: 'low' | 'medium' | 'high',
   systemInstruction: string,
   userPrompt: string,
   options?: RunAIOptions
@@ -172,8 +174,8 @@ async function streamGeminiInteraction(
         mime_type: 'application/json' as const
       };
 
-  // Race against a 60s inactivity/total timeout & optional user AbortSignal
-  const timeoutMs = thinkingLevel === 'medium' ? 75_000 : 45_000;
+  // Race against a timeout & optional user AbortSignal
+  const timeoutMs = thinkingLevel === 'high' ? 90_000 : thinkingLevel === 'medium' ? 75_000 : 45_000;
   let timer: number | undefined;
 
   const streamPromise = ai.interactions.create(
@@ -272,7 +274,12 @@ async function callGeminiWithFallback(
   userPrompt: string,
   options?: RunAIOptions
 ): Promise<string> {
-  const ai = new GoogleGenAI({ apiKey });
+  // Disable the SDK's default 5x retries so a 503/429 never burns 5/5 RPM on one model;
+  // our cooldown tracker + fallback pool switches cleanly to a healthy model on attempt 1.
+  const ai = new GoogleGenAI({
+    apiKey,
+    httpOptions: { retryOptions: { attempts: 1 } }
+  });
   const fallbackPool =
     tier === 'fast' ? GEMINI_FREE_FALLBACK_FAST : GEMINI_FREE_FALLBACK_REASONING;
   const allCandidates = Array.from(new Set([preferredModel, ...fallbackPool].filter(Boolean)));
@@ -482,69 +489,66 @@ export async function verifyContinuityWithDecision2(
       note: `Verifying ${candidates.length} candidate${candidates.length === 1 ? '' : 's'} (gemini-decision-2)`
     });
 
-    const ai = new GoogleGenAI({ apiKey: config.apiKey.trim(), apiVersion: 'v1beta' });
-    const results = await Promise.all(
-      candidates.map(async (c) => {
-        if (options?.signal?.aborted) return { id: c.id, severity: 'must-check' as const };
-        const contextNote = c.worldNotes?.trim() ? `\nAuthor's Context/Rules: ${c.worldNotes.trim()}` : '';
-        const input = `Manuscript Type: ${c.bookType} (${c.genre})${contextNote}
+    // Batch ALL candidates into ONE single `gemini-decision-2` call (per Decisions API docs:
+    // supports 1 to 1,000 independent questions in one pass, 0 output tokens, 10,000 RPD free!)
+    const ai = new GoogleGenAI({
+      apiKey: config.apiKey.trim(),
+      apiVersion: 'v1beta',
+      httpOptions: { retryOptions: { attempts: 1 } }
+    });
 
-Earlier Passage (Chapter ${c.earlierChapterNumber}):
-"${c.earlierExcerpt}"
-Flagged Earlier Phrase: "${c.earlierPhrase}"
+    const first = candidates[0];
+    const contextNote = first.worldNotes?.trim()
+      ? `\nAuthor's Context & World Rules: ${first.worldNotes.trim()}`
+      : '';
 
-Later Passage (Chapter ${c.chapterNumber}):
-"${c.currentExcerpt}"
-Flagged Later Phrase: "${c.currentPhrase}"
+    const sharedInput = [
+      `Manuscript Type: ${first.bookType} (${first.genre})${contextNote}`,
+      '',
+      ...candidates.map(
+        (c, idx) =>
+          `[CANDIDATE ${idx + 1}]\nEarlier (Ch. ${c.earlierChapterNumber}): "${c.earlierExcerpt}" | Phrase: "${c.earlierPhrase}"\nLater (Ch. ${c.chapterNumber}): "${c.currentExcerpt}" | Phrase: "${c.currentPhrase}"\nEditor Note: ${c.summary}`
+      )
+    ].join('\n\n');
 
-Editor's Proposed Issue:
-${c.summary}`;
+    const questions: Record<string, { type: 'noul'; instructions: string }> = {};
+    candidates.forEach((_, idx) => {
+      const n = idx + 1;
+      questions[`c${idx}_mismatch`] = {
+        type: 'noul',
+        instructions: `For [CANDIDATE ${n}] only: Answer YES if the two flagged phrases genuinely conflict in a concrete detail (material, color, date, year, age, time, number, location, inventory, or fact). Answer NO if they do not actually contradict each other or are unrelated.`
+      };
+      questions[`c${idx}_plotbeat`] = {
+        type: 'noul',
+        instructions: `For [CANDIDATE ${n}] only: Answer YES if the later passage EXPLICITLY remarks that the detail changed as an intentional plot point (e.g., "was no longer...", "was gone", "had changed"). Answer NO if the change is unacknowledged or unexplained.`
+      };
+    });
 
-        try {
-          const decision = await ai.decisions.create({
-            model: 'gemini-decision-2',
-            input,
-            questions: {
-              real_mismatch: {
-                type: 'noul',
-                instructions:
-                  'Do the two flagged phrases genuinely differ or conflict in a concrete detail (material, color, date, age, number, location, physical trait, or fact)?'
-              },
-              explicitly_explained_plot_beat: {
-                type: 'noul',
-                instructions:
-                  'Does the later passage EXPLICITLY state or remark that this detail changed as an intentional plot point (e.g., "was no longer...", "had disappeared", "had changed")?'
-              }
-            }
-          });
-
-          const q1 = decision.answers?.real_mismatch;
-          const q2 = decision.answers?.explicitly_explained_plot_beat;
-          const pMismatch = q1?.type === 'noul' ? q1.noul : 1;
-          const pExplicitPlotBeat = q2?.type === 'noul' ? q2.noul : 0;
-
-          console.info(
-            `[Folio Decision-2] "${c.earlierPhrase}" vs "${c.currentPhrase}" -> pMismatch=${pMismatch.toFixed(2)}, pExplicitPlotBeat=${pExplicitPlotBeat.toFixed(2)}`
-          );
-
-          // Drop ONLY clearly unrelated pairs or unmistakably narrated plot twists;
-          // use calibrated probability to rank severity ('must-check' vs 'note') instead of over-deleting!
-          if (pMismatch < 0.22 || pExplicitPlotBeat >= 0.88) {
-            return { id: c.id, severity: null };
-          }
-          const severity: 'must-check' | 'note' =
-            pMismatch >= 0.55 && pExplicitPlotBeat < 0.55 ? 'must-check' : 'note';
-          return { id: c.id, severity };
-        } catch {
-          return { id: c.id, severity: 'must-check' as const };
-        }
-      })
-    );
+    const decision = await ai.decisions.create({
+      model: 'gemini-decision-2',
+      input: sharedInput,
+      questions
+    });
 
     verdict.clear();
-    for (const r of results) {
-      if (r.severity) verdict.set(r.id, r.severity);
-    }
+    candidates.forEach((c, idx) => {
+      const q1 = decision.answers?.[`c${idx}_mismatch`];
+      const q2 = decision.answers?.[`c${idx}_plotbeat`];
+      const pMismatch = q1?.type === 'noul' ? q1.noul : 1;
+      const pExplicitPlotBeat = q2?.type === 'noul' ? q2.noul : 0;
+
+      console.info(
+        `[Folio Decision-2] "${c.earlierPhrase}" vs "${c.currentPhrase}" -> pMismatch=${pMismatch.toFixed(2)}, pExplicitPlotBeat=${pExplicitPlotBeat.toFixed(2)}`
+      );
+
+      if (pMismatch < 0.25 || pExplicitPlotBeat >= 0.65) {
+        return;
+      }
+      const severity: 'must-check' | 'note' =
+        pMismatch >= 0.55 && pExplicitPlotBeat < 0.55 ? 'must-check' : 'note';
+      verdict.set(c.id, severity);
+    });
+
     return verdict;
   } catch (err) {
     console.warn('[Folio AI] gemini-decision-2 verification skipped:', err);

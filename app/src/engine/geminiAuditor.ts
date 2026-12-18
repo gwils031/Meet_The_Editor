@@ -20,6 +20,7 @@ import {
   type IncomingChapterSummary,
   type SmartContextResult
 } from './chapterCache';
+import { buildChronologyIndex, buildModifiedObjectIndex } from './suspectIndex';
 
 export type AuditKind = 'full' | 'bible' | 'continuity' | 'plot';
 
@@ -297,13 +298,14 @@ function resolveConflictAnchor(
 const ENTITY_SCHEMA = {
   type: 'object',
   properties: {
-    name: { type: 'string' },
-    aliases: { type: 'array', items: { type: 'string' } },
-    category: { type: 'string', enum: ['characters', 'locations', 'items-lore'] },
-    role: { type: 'string' },
-    summary: { type: 'string' },
+    name: { type: 'string', description: 'Canonical name of the character, person, location, organization, object, or concept.' },
+    aliases: { type: 'array', items: { type: 'string' }, description: 'Short names, titles, or alternate references used in the text.' },
+    category: { type: 'string', enum: ['characters', 'locations', 'items-lore'], description: 'characters (people), locations (places/orgs), or items-lore (objects/concepts/events).' },
+    role: { type: 'string', description: 'Concise 3-7 word role or significance.' },
+    summary: { type: 'string', description: '1-2 sentence factual summary grounded strictly in the manuscript.' },
     traits: {
       type: 'array',
+      description: 'Key verifiable physical, biographical, or factual traits.',
       items: {
         type: 'object',
         properties: {
@@ -313,17 +315,18 @@ const ENTITY_SCHEMA = {
         required: ['label', 'value']
       }
     },
-    carryoverState: { type: 'string' },
-    knowledgeNotes: { type: 'string' },
-    chaptersPresent: { type: 'array', items: { type: 'integer' } },
+    carryoverState: { type: 'string', description: 'Latest known status, location, or inventory state.' },
+    knowledgeNotes: { type: 'string', description: 'Key fact or secret they know or do not know yet.' },
+    chaptersPresent: { type: 'array', items: { type: 'integer' }, description: 'List of chapter numbers where this entity appears or is referenced.' },
     mentions: {
       type: 'array',
+      description: '1-3 grounded verbatim quotes from the text.',
       items: {
         type: 'object',
         properties: {
           chapterNumber: { type: 'integer' },
-          paragraphId: { type: 'string' },
-          quote: { type: 'string' }
+          paragraphId: { type: 'string', description: 'Exact coordinate like C1.P4.' },
+          quote: { type: 'string', description: 'Short verbatim quote from that paragraph.' }
         },
         required: ['chapterNumber', 'quote']
       }
@@ -335,16 +338,16 @@ const ENTITY_SCHEMA = {
 const PLOT_THREAD_SCHEMA = {
   type: 'object',
   properties: {
-    title: { type: 'string' },
+    title: { type: 'string', description: 'Concise name of the plot arc, unresolved setup, Chekhov gun, or nonfiction theme.' },
     status: { type: 'string', enum: ['open', 'active', 'resolved', 'setup'] },
-    statusText: { type: 'string' },
+    statusText: { type: 'string', description: '1-line status citing setup chapter and latest chapter.' },
     startChapter: { type: 'integer' },
     endChapter: { type: 'integer' },
     category: {
       type: 'string',
       enum: ["Chekhov's Guns", 'Unresolved Subplots', 'Resolved', 'Suspense / Pacing']
     },
-    notes: { type: 'string' }
+    notes: { type: 'string', description: '1-sentence editorial note on payoff, gap, or development.' }
   },
   required: ['title', 'status', 'statusText', 'startChapter', 'endChapter', 'category', 'notes']
 };
@@ -352,20 +355,20 @@ const PLOT_THREAD_SCHEMA = {
 const CONFLICT_SCHEMA = {
   type: 'object',
   properties: {
-    entityName: { type: 'string' },
-    title: { type: 'string' },
-    shortLabel: { type: 'string' },
-    severity: { type: 'string', enum: ['must-check', 'note'] },
-    chapterNumber: { type: 'integer' },
-    currentParagraphId: { type: 'string' },
-    currentPhrase: { type: 'string' },
-    earlierChapterNumber: { type: 'integer' },
-    earlierParagraphId: { type: 'string' },
-    earlierPhrase: { type: 'string' },
-    isNarratorAcknowledged: { type: 'boolean' },
-    whyUnintentional: { type: 'string' },
+    entityName: { type: 'string', description: 'Name of the affected person, object, location, or concept.' },
+    title: { type: 'string', description: 'Short descriptive headline of the discrepancy.' },
+    shortLabel: { type: 'string', description: '2-3 word label (e.g., Date Mismatch, Material Drift, Inventory Slip).' },
+    severity: { type: 'string', enum: ['must-check', 'note'], description: 'must-check for concrete accidental slips; note for borderline shifts.' },
+    chapterNumber: { type: 'integer', description: 'Chapter number of the later conflicting passage.' },
+    currentParagraphId: { type: 'string', description: 'Exact [Cx.Py] coordinate of the later passage (e.g. C5.P210). Never guess P0.' },
+    currentPhrase: { type: 'string', description: 'Exact 2-8 word verbatim phrase copied directly from currentParagraphId.' },
+    earlierChapterNumber: { type: 'integer', description: 'Chapter number of the earlier established passage.' },
+    earlierParagraphId: { type: 'string', description: 'Exact [Cx.Py] coordinate of the earlier passage (e.g. C3.P77). Never guess P0.' },
+    earlierPhrase: { type: 'string', description: 'Exact 2-8 word verbatim phrase copied directly from earlierParagraphId.' },
+    isNarratorAcknowledged: { type: 'boolean', description: 'True ONLY if the prose explicitly remarks that the detail changed; false if unacknowledged.' },
+    whyUnintentional: { type: 'string', description: '1-sentence proof that this is a concrete discrepancy rather than a macro plot premise.' },
     confidence: { type: 'string', enum: ['high', 'medium', 'low'] },
-    summary: { type: 'string' }
+    summary: { type: 'string', description: 'Calm, concise 1-sentence editor note explaining the discrepancy.' }
   },
   required: [
     'title',
@@ -496,12 +499,12 @@ const STORY_BIBLE_AND_PLOT_SCHEMA: Record<string, unknown> = {
   required: ['entities', 'plotThreads', 'chapterSummaries']
 };
 
-const CONTINUITY_TIMELINE_SYSTEM = `You are a specialist book fact-checker and chronology editor performing a focused TIMELINE, DATES, AGES & NUMBERS AUDIT (fiction or nonfiction, checking BOTH cross-chapter AND within-chapter).
-Every paragraph is tagged with [Cx.Py].
+const CONTINUITY_TIMELINE_SYSTEM = `You are a specialist book fact-checker and chronology editor performing an EXHAUSTIVE TIMELINE, DATES, AGES & NUMBERS AUDIT (fiction or nonfiction, checking BOTH cross-chapter AND within-chapter).
+Every paragraph is tagged with [Cx.Py]. You are also given an auto-extracted CHRONOLOGY & NUMERIC INDEX listing every explicit year, date, clock time, age, and numbered item in the book.
 
-YOUR ONLY FOCUS: Extract and cross-check EVERY explicit year, date, birth year, age, elapsed-time statement ("X years ago"), time of day, and specific count/number in the manuscript.
+YOUR ONLY FOCUS: Cross-check EVERY entry in the Chronology Index against every other entry AND the full text—from Chapter 1 all the way through the FINAL chapter. Do NOT stop after finding 2 or 3 items!
 Look for:
-1. Impossible chronology: e.g., an interview, document, or reaction dated BEFORE the event it discusses.
+1. Impossible chronology: e.g., an interview, document, or reaction dated BEFORE the event it discusses (such as a 2003 document discussing a 2009 event).
 2. Birth-year / age / elapsed-time math contradictions that the prose treats as normal fact.
 3. Time-of-day or sequence contradictions (e.g., narrator states one clock time, then immediately states a different time).
 4. Number, room-number, or statistic/figure contradictions across chapters.
@@ -510,24 +513,24 @@ DO NOT FLAG:
 - Changes that a character or narrator explicitly argues about or points out as impossible in dialogue/prose (e.g., "That's impossible", "She was not six in 1998. She was two.").
 - Macro supernatural/sci-fi premises.
 
-Be thorough—list EVERY concrete unacknowledged timeline/date/number discrepancy you find (up to 6).
+Be exhaustive—return EVERY concrete unacknowledged timeline/date/number discrepancy you find across ALL chapters (up to 10).
 Cite exact [Cx.Py] paragraph IDs ("earlierParagraphId", "currentParagraphId") and short 2-8 word EXACT verbatim phrases ("earlierPhrase", "currentPhrase") from those paragraphs.`;
 
-const CONTINUITY_PHYSICAL_SYSTEM = `You are a specialist continuity copyeditor performing a focused PROPS, PHYSICAL DETAILS, SPATIAL & INVENTORY AUDIT (fiction or nonfiction, checking BOTH cross-chapter AND within-chapter).
-Every paragraph is tagged with [Cx.Py].
+const CONTINUITY_PHYSICAL_SYSTEM = `You are a specialist continuity copyeditor performing an EXHAUSTIVE PROPS, PHYSICAL DETAILS, SPATIAL & INVENTORY AUDIT (fiction or nonfiction, checking BOTH cross-chapter AND within-chapter).
+Every paragraph is tagged with [Cx.Py]. You are also given an auto-extracted MODIFIED-OBJECT INDEX listing recurring nouns that appear with different material, color, or state descriptors across the book.
 
-YOUR ONLY FOCUS: Track every physical object, material/color, fixed architectural feature, location, character trait, and item inventory across the manuscript.
+YOUR ONLY FOCUS: Inspect EVERY entry in the Modified-Object Index AND track physical objects, fixed architectural features, locations, character traits, and item inventory from Chapter 1 all the way through the FINAL chapter. Do NOT stop after Chapter 1!
 Look for:
-1. Prop / object material, color, or physical detail drift (e.g., an object described as metal later called wooden, or a watch face described as having moving hands later described as having no clock face).
-2. Spatial / location teleportation (a fixed feature like a door, room, or landmark established inside Location A silently treated as being inside a different Location B).
-3. Inventory & staging slips (an item put in a pocket or left behind suddenly appearing on a table; using a phone/device established as disconnected without explanation).
+1. Prop / object material, color, or physical detail drift (e.g., an object described as metal in an earlier chapter silently described as wooden in a later chapter, or a watch/clock face changing unexpectedly without remark).
+2. Spatial / location teleportation (a fixed feature like a door, room, or landmark established inside Location A silently treated as being inside a completely different Location B).
+3. Inventory & staging slips (an item put in a pocket or left on a porch suddenly appearing on a table or in the kitchen; using a phone/device established as disconnected without explanation).
 4. Physical trait, name spelling, or nonfiction terminology/definition contradictions.
 
 DO NOT FLAG:
 - Macro plot twists (e.g., a presumed-dead character reappearing).
-- Changes that the narrator EXPLICITLY remarks on as having changed (e.g., "was no longer scratched out", "his scar was gone", "the attic floor was whole").
+- Changes that the narrator EXPLICITLY remarks on as having changed (e.g., "was no longer...", "had disappeared", "was gone").
 
-Be thorough—list EVERY concrete unacknowledged physical/spatial/inventory discrepancy you find (up to 6).
+Be exhaustive—return EVERY concrete unacknowledged physical/spatial/inventory discrepancy you find across ALL chapters through the final chapter (up to 10).
 Cite exact [Cx.Py] paragraph IDs ("earlierParagraphId", "currentParagraphId") and short 2-8 word EXACT verbatim phrases ("earlierPhrase", "currentPhrase") from those paragraphs.`;
 
 const STORY_BIBLE_AND_PLOT_SYSTEM_BASE = `You are a meticulous developmental and copyeditor building a COMPREHENSIVE Reference Bible and Thread Map from a manuscript (fiction or nonfiction).
@@ -932,21 +935,26 @@ async function runParallelContinuityCritics(
     .join('\n');
 
   const contCtx = buildContinuityManuscriptContext(book);
-  const userPrompt = `${header}\n\nReference Bible Fact Ledger:\n${bibleSummary || '(None yet)'}\n\nManuscript (with [Cx.Py] Paragraph IDs):\n${contCtx.serialized}`;
+  const chronologyIndex = buildChronologyIndex(book);
+  const modifiedObjectIndex = buildModifiedObjectIndex(book);
+
+  const timelinePrompt = `${header}\n\nCHRONOLOGY & NUMERIC INDEX (Auto-Extracted):\n${chronologyIndex}\n\nReference Bible Fact Ledger:\n${bibleSummary || '(None yet)'}\n\nManuscript (with [Cx.Py] Paragraph IDs):\n${contCtx.serialized}`;
+
+  const physicalPrompt = `${header}\n\nMODIFIED-OBJECT & PROP INDEX (Auto-Extracted):\n${modifiedObjectIndex}\n\nReference Bible Fact Ledger:\n${bibleSummary || '(None yet)'}\n\nManuscript (with [Cx.Py] Paragraph IDs):\n${contCtx.serialized}`;
 
   // Run 2 focused specialist critics in parallel on the 500-RPD / 15-RPM tier (`fast` + `medium` thinking)
   // so parallel checks never trip 5-RPM / 20-RPD free-tier caps:
-  // Pass A: Chronology, dates, ages, and numbers
-  // Pass B: Props, physical details, spatial continuity, and inventory/staging
+  // Pass A: Chronology, dates, ages, and numbers (with deterministic Chronology Index)
+  // Pass B: Props, physical details, spatial continuity, and inventory/staging (with deterministic Modified-Object Index)
   const [timelineRes, physicalRes] = await Promise.all([
     runAndParseJson<{ conflicts?: RawConflict[] }>(
       config,
       'fast',
       CONTINUITY_TIMELINE_SYSTEM,
-      userPrompt,
+      timelinePrompt,
       {
         jsonSchema: CONTINUITY_SCHEMA,
-        thinkingLevel: 'medium',
+        thinkingLevel: 'high',
         onProgress: (ev) =>
           options?.onProgress?.({
             ...ev,
@@ -963,10 +971,10 @@ async function runParallelContinuityCritics(
       config,
       'fast',
       CONTINUITY_PHYSICAL_SYSTEM,
-      userPrompt,
+      physicalPrompt,
       {
         jsonSchema: CONTINUITY_SCHEMA,
-        thinkingLevel: 'medium',
+        thinkingLevel: 'high',
         signal: options?.signal
       }
     ).catch((err) => {

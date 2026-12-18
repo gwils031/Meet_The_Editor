@@ -2,6 +2,21 @@ const { app, BrowserWindow, Menu, shell } = require('electron');
 const path = require('node:path');
 
 const isDev = !app.isPackaged && Boolean(process.env.VITE_DEV_SERVER_URL);
+let mainWindow = null;
+
+// Prevent duplicate Folio instances and focus existing window if launched again
+const gotLock = app.requestSingleInstanceLock();
+if (!gotLock) {
+  app.quit();
+} else {
+  app.on('second-instance', () => {
+    if (mainWindow) {
+      if (mainWindow.isMinimized()) mainWindow.restore();
+      mainWindow.show();
+      mainWindow.focus();
+    }
+  });
+}
 
 function createWindow() {
   const win = new BrowserWindow({
@@ -21,8 +36,21 @@ function createWindow() {
     }
   });
 
-  win.once('ready-to-show', () => {
-    win.show();
+  mainWindow = win;
+
+  const reveal = () => {
+    if (!win.isDestroyed() && !win.isVisible()) {
+      win.show();
+      win.focus();
+    }
+  };
+
+  win.once('ready-to-show', reveal);
+  // Safety net: ensure window always appears even if a slow asset delays ready-to-show
+  const revealTimer = setTimeout(reveal, 2500);
+  win.on('closed', () => {
+    clearTimeout(revealTimer);
+    if (mainWindow === win) mainWindow = null;
   });
 
   // Open external links (AI provider key portals, etc.) in the user's default browser

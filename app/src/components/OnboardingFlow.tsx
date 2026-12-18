@@ -60,6 +60,12 @@ export function OnboardingFlow({
 }: OnboardingFlowProps) {
   const [step, setStep] = useState<1 | 2 | 3>(1);
   const [draft, setDraft] = useState<AIConfig>(initialConfig);
+  const [showMoreProviders, setShowMoreProviders] = useState(
+    () =>
+      initialConfig.provider === 'openai' ||
+      initialConfig.provider === 'anthropic' ||
+      initialConfig.provider === 'ollama'
+  );
   const [testing, setTesting] = useState(false);
   const [testResult, setTestResult] = useState<{ ok: boolean; message: string } | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
@@ -212,34 +218,66 @@ export function OnboardingFlow({
                 </p>
               </div>
 
-              {/* Provider Cards */}
-              <div className="grid grid-cols-2 gap-2.5">
-                {(['gemini', 'webchat', 'openai', 'anthropic', 'ollama'] as const).map((id) => {
-                  const active = draft.provider === id;
-                  return (
-                    <button
-                      key={id}
-                      type="button"
-                      onClick={() => handleSelectProvider(id)}
-                      className={`px-3.5 py-2.5 rounded-lg text-left text-xs border transition-colors cursor-pointer ${
-                        id === 'ollama' ? 'col-span-2' : ''
-                      } ${
-                        active
-                          ? 'bg-[var(--amber-tint)] border-[var(--amber-accent)] text-[var(--ink-primary)] font-medium'
-                          : 'bg-[var(--bg-card)] border-[var(--border-hairline)] text-[var(--ink-secondary)] hover:border-[var(--border-strong)]'
-                      }`}
-                    >
-                      <div className="flex items-center justify-between gap-2">
-                        <span>{PROVIDER_PRESETS[id].label}</span>
-                        {id === 'gemini' ? (
-                          <span className="text-[10px] text-[var(--amber-ink)]">Free · Auto</span>
-                        ) : id === 'webchat' ? (
-                          <span className="text-[10px] text-[var(--sage-ink)]">No key</span>
-                        ) : null}
-                      </div>
-                    </button>
-                  );
-                })}
+              {/* Provider Cards (2 clear free choices; advanced providers tucked away) */}
+              <div className="space-y-2.5">
+                <div className="grid grid-cols-2 gap-2.5">
+                  {(['gemini', 'webchat'] as const).map((id) => {
+                    const active = draft.provider === id;
+                    return (
+                      <button
+                        key={id}
+                        type="button"
+                        onClick={() => handleSelectProvider(id)}
+                        className={`px-3.5 py-2.5 rounded-lg text-left text-xs border transition-colors cursor-pointer ${
+                          active
+                            ? 'bg-[var(--amber-tint)] border-[var(--amber-accent)] text-[var(--ink-primary)] font-medium'
+                            : 'bg-[var(--bg-card)] border-[var(--border-hairline)] text-[var(--ink-secondary)] hover:border-[var(--border-strong)]'
+                        }`}
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <span>{PROVIDER_PRESETS[id].label}</span>
+                          {id === 'gemini' ? (
+                            <span className="text-[10px] text-[var(--amber-ink)]">Free · Auto</span>
+                          ) : (
+                            <span className="text-[10px] text-[var(--sage-ink)]">No key</span>
+                          )}
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+
+                <button
+                  type="button"
+                  onClick={() => setShowMoreProviders((v) => !v)}
+                  className="text-[11px] text-[var(--ink-muted)] hover:text-[var(--ink-primary)] underline underline-offset-2 cursor-pointer"
+                >
+                  {showMoreProviders
+                    ? 'Hide other providers'
+                    : 'More providers (OpenAI, Claude, Local Ollama)'}
+                </button>
+
+                {showMoreProviders ? (
+                  <div className="grid grid-cols-3 gap-2">
+                    {(['openai', 'anthropic', 'ollama'] as const).map((id) => {
+                      const active = draft.provider === id;
+                      return (
+                        <button
+                          key={id}
+                          type="button"
+                          onClick={() => handleSelectProvider(id)}
+                          className={`px-3 py-2 rounded-lg text-left text-[11px] border transition-colors cursor-pointer ${
+                            active
+                              ? 'bg-[var(--amber-tint)] border-[var(--amber-accent)] text-[var(--ink-primary)] font-medium'
+                              : 'bg-[var(--bg-card)] border-[var(--border-hairline)] text-[var(--ink-secondary)] hover:border-[var(--border-strong)]'
+                          }`}
+                        >
+                          {PROVIDER_PRESETS[id].label}
+                        </button>
+                      );
+                    })}
+                  </div>
+                ) : null}
               </div>
 
               {/* Guided 3-step instructions for chosen provider */}

@@ -7,7 +7,6 @@ import {
   History,
   Italic,
   Maximize2,
-  MessageSquare,
   Minimize2,
   Plus,
   Quote,
@@ -18,6 +17,7 @@ import {
   Trash2,
   Underline,
   Undo2,
+  Volume2,
   X
 } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
@@ -30,8 +30,10 @@ interface WriteViewProps {
   dailyWordGoal: number;
   isFocusMode: boolean;
   showSceneCast: boolean;
+  showReadAloud: boolean;
   onToggleFocusMode: () => void;
   onToggleSceneCast: () => void;
+  onToggleReadAloud: () => void;
   onUpdateParagraphs: (paragraphs: string[]) => void;
   onReplaceInWholeBook: (findText: string, replaceText: string) => number;
   onUpdateChapterMeta: (patch: Partial<Pick<Chapter, 'title' | 'dayLabel' | 'location'>>) => void;
@@ -57,8 +59,10 @@ export function WriteView({
   dailyWordGoal,
   isFocusMode,
   showSceneCast,
+  showReadAloud,
   onToggleFocusMode,
   onToggleSceneCast,
+  onToggleReadAloud,
   onUpdateParagraphs,
   onReplaceInWholeBook,
   onUpdateChapterMeta,
@@ -75,12 +79,12 @@ export function WriteView({
   const [findQuery, setFindQuery] = useState('');
   const [replaceQuery, setReplaceQuery] = useState('');
   const [activeFormats, setActiveFormats] = useState<string[]>([]);
-  const [marginNote, setMarginNote] = useState(
-    'Foreshadow Kael’s old debt to the Harbor Master before they reach the Sea-Wall.'
-  );
-  const [showNoteBox, setShowNoteBox] = useState(false);
   const [showSnapshots, setShowSnapshots] = useState(false);
-  const [expandedEntityId, setExpandedEntityId] = useState<string | null>('ent-mara');
+  const [refTab, setRefTab] = useState<'in-scene' | 'characters' | 'locations' | 'items-lore'>(
+    'in-scene'
+  );
+  const [refSearch, setRefSearch] = useState('');
+  const [expandedEntityId, setExpandedEntityId] = useState<string | null>(null);
   const [history, setHistory] = useState<string[]>([]);
   const [redoStack, setRedoStack] = useState<string[]>([]);
 
@@ -205,6 +209,45 @@ export function WriteView({
     else if (fmt === 'heading') applyWrapFormat('\n\n## ', '\n\n', 'Section Heading');
     else if (fmt === 'quote') applyWrapFormat('\n\n> ', '\n\n', 'Letter or quote');
   };
+
+  const handleInsertTextAtCursor = (textToInsert: string) => {
+    const el = textareaRef.current;
+    if (!el) {
+      handleTextChange(`${rawText}${textToInsert}`, true);
+      return;
+    }
+    const start = el.selectionStart ?? rawText.length;
+    const end = el.selectionEnd ?? rawText.length;
+    const nextText = rawText.slice(0, start) + textToInsert + rawText.slice(end);
+    handleTextChange(nextText, true);
+    window.requestAnimationFrame(() => {
+      el.focus();
+      const pos = start + textToInsert.length;
+      el.setSelectionRange(pos, pos);
+    });
+    onToast(`Inserted "${textToInsert}"`);
+  };
+
+  const referenceList = useMemo(() => {
+    const q = refSearch.trim().toLowerCase();
+    const base = q
+      ? entities
+      : refTab === 'in-scene'
+        ? detectedEntities
+        : entities.filter((e) => e.category === refTab);
+
+    if (!q) return base;
+    return base.filter(
+      (e) =>
+        e.name.toLowerCase().includes(q) ||
+        e.role.toLowerCase().includes(q) ||
+        e.summary.toLowerCase().includes(q) ||
+        e.aliases.some((a) => a.toLowerCase().includes(q)) ||
+        e.traits.some(
+          (t) => t.label.toLowerCase().includes(q) || t.value.toLowerCase().includes(q)
+        )
+    );
+  }, [entities, detectedEntities, refTab, refSearch]);
 
   const handleInsertSceneBreak = () => {
     handleTextChange(`${rawText.trimEnd()}\n\n* * *\n\n`, true);
@@ -358,20 +401,21 @@ export function WriteView({
               </button>
               <button
                 type="button"
-                onClick={() => setShowNoteBox((v) => !v)}
-                title="Chapter Note"
+                onClick={onToggleReadAloud}
+                title="Read Aloud"
                 className={`p-1.5 rounded cursor-pointer transition-colors ${
-                  showNoteBox
-                    ? 'bg-[var(--bg-subtle)] text-[var(--ink-primary)]'
+                  showReadAloud
+                    ? 'bg-[var(--amber-tint)] text-[var(--amber-ink)]'
                     : 'text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] hover:bg-[var(--hover)]'
                 }`}
               >
-                <MessageSquare className="w-3.5 h-3.5" />
+                <Volume2 className="w-3.5 h-3.5" />
               </button>
               <span className="w-px h-3.5 bg-[var(--border-hairline)] mx-1" />
               <button
                 type="button"
                 onClick={onToggleSceneCast}
+                title="Reference Characters, Locations & Items without leaving Write Mode"
                 className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded text-xs font-medium whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
                   showSceneCast
                     ? 'bg-[var(--amber-tint)] text-[var(--amber-ink)]'
@@ -379,9 +423,9 @@ export function WriteView({
                 }`}
               >
                 <BookOpenText className="w-3.5 h-3.5 shrink-0" />
-                <span className="hidden lg:inline">Scene Cast</span>
+                <span className="hidden lg:inline">Reference</span>
                 <span className="font-mono-meta text-[11px] opacity-75">
-                  {detectedEntities.length}
+                  {entities.length}
                 </span>
               </button>
               <button
@@ -536,24 +580,7 @@ export function WriteView({
             {/* Inline-Editable Editorial Eyebrow + Chapter Title */}
             <header className="mb-9">
               <div className="flex items-center justify-between gap-4 text-[11px] uppercase tracking-[0.14em] text-[var(--ink-muted)] mb-2.5">
-                <div className="flex items-center gap-1.5 min-w-0 flex-wrap">
-                  <span className="shrink-0">Chapter {chapter.number} ·</span>
-                  <input
-                    type="text"
-                    value={chapter.dayLabel}
-                    onChange={(e) => onUpdateChapterMeta({ dayLabel: e.target.value })}
-                    aria-label="Chapter day or date"
-                    className="w-16 bg-transparent uppercase tracking-[0.14em] text-[var(--ink-muted)] hover:text-[var(--ink-primary)] focus:text-[var(--ink-primary)] focus:outline-none border-b border-transparent focus:border-[var(--border-strong)]"
-                  />
-                  <span>·</span>
-                  <input
-                    type="text"
-                    value={chapter.location}
-                    onChange={(e) => onUpdateChapterMeta({ location: e.target.value })}
-                    aria-label="Chapter location"
-                    className="w-40 bg-transparent uppercase tracking-[0.14em] text-[var(--ink-muted)] hover:text-[var(--ink-primary)] focus:text-[var(--ink-primary)] focus:outline-none border-b border-transparent focus:border-[var(--border-strong)]"
-                  />
-                </div>
+                <span>Chapter {chapter.number}</span>
                 <span className="shrink-0 normal-case tracking-normal text-[var(--ink-muted)]">
                   Saved
                 </span>
@@ -566,29 +593,6 @@ export function WriteView({
                 className="w-full bg-transparent font-serif-book text-[34px] font-normal leading-[1.2] tracking-[-0.015em] text-[var(--ink-primary)] focus:outline-none border-b border-transparent hover:border-[var(--border-hairline)] focus:border-[var(--border-strong)] pb-1"
               />
             </header>
-
-            {showNoteBox ? (
-              <div className="mb-8 pl-4 border-l-2 border-[var(--amber-accent)] py-0.5">
-                <div className="flex items-center justify-between mb-1">
-                  <span className="text-[11px] uppercase tracking-[0.1em] font-semibold text-[var(--amber-ink)]">
-                    Chapter Note
-                  </span>
-                  <button
-                    type="button"
-                    onClick={() => setShowNoteBox(false)}
-                    className="text-[11px] text-[var(--ink-muted)] hover:text-[var(--ink-primary)] cursor-pointer"
-                  >
-                    Hide
-                  </button>
-                </div>
-                <textarea
-                  value={marginNote}
-                  onChange={(e) => setMarginNote(e.target.value)}
-                  rows={2}
-                  className="w-full bg-transparent text-xs text-[var(--ink-secondary)] resize-none focus:outline-none leading-relaxed"
-                />
-              </div>
-            ) : null}
 
             {/* Seamless Auto-Growing Literary Prose Surface (Zero Cursor Jumps) */}
             <textarea
@@ -627,42 +631,115 @@ export function WriteView({
         </div>
       </div>
 
-      {/* Optional Scene Cast Drawer */}
+      {/* Inline Story Bible Reference Drawer (Characters, Locations, Items without leaving Write Mode) */}
       {showSceneCast && !isFocusMode ? (
-        <aside className="w-72 border-l border-[var(--border-hairline)] bg-[var(--bg-sidebar)]/55 flex flex-col shrink-0 overflow-hidden">
+        <aside className="w-80 border-l border-[var(--border-hairline)] bg-[var(--bg-sidebar)]/55 flex flex-col shrink-0 overflow-hidden">
           <div className="h-10 px-4 border-b border-[var(--border-hairline)] flex items-center justify-between shrink-0">
             <span className="text-[11px] font-semibold uppercase tracking-[0.12em] text-[var(--ink-secondary)]">
-              In This Chapter · {detectedEntities.length}
+              Reference
             </span>
             <button
               type="button"
               onClick={onToggleSceneCast}
+              title="Close Reference"
               className="p-1 rounded text-[var(--ink-muted)] hover:text-[var(--ink-primary)] cursor-pointer"
             >
               <X className="w-3.5 h-3.5" />
             </button>
           </div>
 
+          {/* Search + Category Tabs */}
+          <div className="px-3 pt-2.5 pb-2 border-b border-[var(--border-hairline)] space-y-2 shrink-0">
+            <div className="relative">
+              <Search className="w-3.5 h-3.5 text-[var(--ink-muted)] absolute left-2.5 top-1/2 -translate-y-1/2" />
+              <input
+                type="text"
+                value={refSearch}
+                onChange={(e) => setRefSearch(e.target.value)}
+                placeholder="Search characters, places, items…"
+                className="w-full pl-8 pr-6 py-1.5 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-canvas)] text-xs text-[var(--ink-primary)] focus:outline-none focus:border-[var(--border-strong)]"
+              />
+              {refSearch ? (
+                <button
+                  type="button"
+                  onClick={() => setRefSearch('')}
+                  className="absolute right-2 top-1/2 -translate-y-1/2 text-[var(--ink-muted)] hover:text-[var(--ink-primary)] cursor-pointer"
+                >
+                  <X className="w-3 h-3" />
+                </button>
+              ) : null}
+            </div>
+
+            {!refSearch ? (
+              <div className="flex items-center gap-1 text-[11px]">
+                {(
+                  [
+                    { id: 'in-scene', label: `Scene (${detectedEntities.length})` },
+                    { id: 'characters', label: 'People' },
+                    { id: 'locations', label: 'Places' },
+                    { id: 'items-lore', label: 'Items' }
+                  ] as const
+                ).map((tab) => (
+                  <button
+                    key={tab.id}
+                    type="button"
+                    onClick={() => setRefTab(tab.id)}
+                    className={`flex-1 py-1 px-1.5 rounded text-center transition-colors cursor-pointer truncate ${
+                      refTab === tab.id
+                        ? 'bg-[var(--bg-card)] text-[var(--ink-primary)] font-medium shadow-[0_1px_2px_rgba(0,0,0,0.04)]'
+                        : 'text-[var(--ink-muted)] hover:text-[var(--ink-primary)]'
+                    }`}
+                  >
+                    {tab.label}
+                  </button>
+                ))}
+              </div>
+            ) : null}
+          </div>
+
           <div className="flex-1 overflow-y-auto divide-y divide-[var(--border-hairline)]">
-            {detectedEntities.map((entity) => {
+            {referenceList.length === 0 ? (
+              <div className="px-4 py-10 text-center text-xs text-[var(--ink-muted)] leading-relaxed">
+                {entities.length === 0
+                  ? 'Click “Scan Book” in the top bar to populate your characters, locations, and items.'
+                  : refSearch
+                    ? `No entries match “${refSearch}”.`
+                    : refTab === 'in-scene'
+                      ? 'No Story Bible entries detected in this chapter yet. Switch tabs above to browse the full book.'
+                      : 'No entries in this category yet.'}
+              </div>
+            ) : null}
+
+            {referenceList.map((entity) => {
               const isOpen = expandedEntityId === entity.id;
               return (
                 <div key={entity.id} className="px-4 py-3">
                   <button
                     type="button"
                     onClick={() => setExpandedEntityId(isOpen ? null : entity.id)}
-                    className="w-full text-left flex items-start justify-between gap-2 cursor-pointer group"
+                    className="w-full text-left flex items-start justify-between gap-2.5 cursor-pointer group"
                   >
-                    <div className="min-w-0">
-                      <div className="flex items-center gap-2">
-                        <span className={`w-1.5 h-1.5 rounded-full shrink-0 ${DOT_TONES[entity.avatarTone]}`} />
-                        <span className="text-[13px] font-medium text-[var(--ink-primary)] truncate">
-                          {entity.name}
-                        </span>
+                    <div className="flex items-start gap-2.5 min-w-0">
+                      {entity.imageDataUrl && !isOpen ? (
+                        <img
+                          src={entity.imageDataUrl}
+                          alt={entity.name}
+                          className="w-7 h-9 rounded-[3px] object-cover border border-[var(--border-strong)] shrink-0 mt-0.5"
+                        />
+                      ) : null}
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-2">
+                          <span
+                            className={`w-1.5 h-1.5 rounded-full shrink-0 ${DOT_TONES[entity.avatarTone]}`}
+                          />
+                          <span className="text-[13px] font-medium text-[var(--ink-primary)] truncate">
+                            {entity.name}
+                          </span>
+                        </div>
+                        <p className="text-[11px] text-[var(--ink-muted)] pl-3.5 truncate mt-0.5">
+                          {entity.role}
+                        </p>
                       </div>
-                      <p className="text-[11px] text-[var(--ink-muted)] pl-3.5 truncate mt-0.5">
-                        {entity.role}
-                      </p>
                     </div>
                     {isOpen ? (
                       <ChevronDown className="w-3.5 h-3.5 text-[var(--ink-muted)] shrink-0 mt-0.5" />
@@ -672,37 +749,62 @@ export function WriteView({
                   </button>
 
                   {isOpen ? (
-                    <div className="pl-3.5 mt-2.5 space-y-2 text-xs">
-                      <dl className="space-y-1">
-                        {entity.traits.slice(0, 2).map((t) => (
-                          <div key={t.label} className="flex justify-between gap-2">
-                            <dt className="text-[var(--ink-muted)] shrink-0">{t.label}</dt>
-                            <dd className="text-[var(--ink-primary)] text-right truncate">{t.value}</dd>
-                          </div>
-                        ))}
-                      </dl>
-                      <p className="text-[11px] text-[var(--ink-secondary)] leading-relaxed pt-1.5 border-t border-[var(--border-hairline)]">
-                        {entity.carryoverState}
-                      </p>
+                    <div className="pl-3.5 mt-2.5 space-y-2.5 text-xs">
+                      {entity.imageDataUrl ? (
+                        <img
+                          src={entity.imageDataUrl}
+                          alt={entity.name}
+                          className="w-full max-h-44 rounded-md object-cover border border-[var(--border-hairline)]"
+                        />
+                      ) : null}
+                      {entity.summary ? (
+                        <p className="text-[11.5px] text-[var(--ink-secondary)] leading-relaxed">
+                          {entity.summary}
+                        </p>
+                      ) : null}
+                      {entity.traits.length > 0 ? (
+                        <dl className="space-y-1 pt-1 border-t border-[var(--border-hairline)]">
+                          {entity.traits.map((t) => (
+                            <div key={t.label} className="flex justify-between gap-2">
+                              <dt className="text-[var(--ink-muted)] shrink-0">{t.label}</dt>
+                              <dd className="text-[var(--ink-primary)] text-right">{t.value}</dd>
+                            </div>
+                          ))}
+                        </dl>
+                      ) : null}
+                      {entity.carryoverState ? (
+                        <p className="text-[11px] text-[var(--ink-secondary)] leading-relaxed pt-1.5 border-t border-[var(--border-hairline)]">
+                          {entity.carryoverState}
+                        </p>
+                      ) : null}
                       {entity.knowledgeNotes ? (
                         <p className="text-[11px] text-[var(--amber-ink)] leading-relaxed">
                           {entity.knowledgeNotes}
                         </p>
                       ) : null}
-                      <button
-                        type="button"
-                        onClick={() => onOpenEntityInBible(entity)}
-                        className="text-[11px] font-medium text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] underline underline-offset-2 cursor-pointer"
-                      >
-                        Open Story Bible entry →
-                      </button>
+                      <div className="flex items-center gap-3 pt-1.5 text-[11px]">
+                        <button
+                          type="button"
+                          onClick={() => handleInsertTextAtCursor(entity.name)}
+                          className="font-medium text-[var(--amber-ink)] hover:underline underline-offset-2 cursor-pointer"
+                        >
+                          Insert name
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => onOpenEntityInBible(entity)}
+                          className="text-[var(--ink-muted)] hover:text-[var(--ink-primary)] underline underline-offset-2 ml-auto cursor-pointer"
+                        >
+                          Edit in Bible →
+                        </button>
+                      </div>
                     </div>
                   ) : null}
                 </div>
               );
             })}
 
-            {unlistedNames.length > 0 ? (
+            {refTab === 'in-scene' && !refSearch && unlistedNames.length > 0 ? (
               <div className="px-4 py-3.5 space-y-1.5">
                 <p className="text-[11px] text-[var(--ink-muted)]">
                   Unlisted names in this chapter

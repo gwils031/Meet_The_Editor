@@ -17,7 +17,6 @@ import {
   Square,
   Sun,
   Trash2,
-  Volume2,
   X
 } from 'lucide-react';
 import { useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
@@ -42,11 +41,8 @@ import {
 import { importManuscriptFile } from './engine/manuscriptImport';
 import {
   auditChapterPolishAI,
-  auditCrossChapterContinuity,
-  auditPlotThreadsAndTimeline,
   buildWebChatPrompt,
   computeConflictFingerprint,
-  extractStoryBibleFromBook,
   parseContinuityOutput,
   parseFullManuscriptScanOutput,
   parsePlotThreadsOutput,
@@ -436,7 +432,7 @@ export default function App() {
   const handleSelectMode = (nextMode: EditorMode) => {
     setMode(nextMode);
     setResolvingConflictId(null);
-    if (nextMode !== 'plot' && leftSection.type !== 'chapter' && activeChapter) {
+    if (leftSection.type !== 'chapter' && activeChapter) {
       setLeftSection({ type: 'chapter', chapterId: activeChapter.id });
     }
   };
@@ -1108,159 +1104,6 @@ export default function App() {
     }
   };
 
-  const handleScanStoryBibleAI = async () => {
-    if (activeBook && activeBook.plotThreads.length === 0 && activeBook.conflicts.length === 0) {
-      await handleFullManuscriptScanAI();
-      return;
-    }
-    const cfg = requireAIConfig();
-    if (!cfg || !activeBook) return;
-    if (cfg.provider === 'webchat') {
-      setWebChatKind('bible');
-      return;
-    }
-    aiAbortRef.current?.abort();
-    const controller = new AbortController();
-    aiAbortRef.current = controller;
-    try {
-      setAiBusy('bible');
-      const label = 'Scanning Story Bible';
-      setAiBanner({ tone: 'busy', message: `${label}…` });
-      const { entities: extracted, chapterSummaries, contextStats } =
-        await extractStoryBibleFromBook(cfg, activeBook, {
-          signal: controller.signal,
-          onProgress: (ev) => setAiBanner({ tone: 'busy', message: formatAIProgress(label, ev) })
-        });
-      updateActiveBook((book) => {
-        const { merged, addedNames } = mergeStoryBibleEntities(book.entities, extracted);
-        const { chapters: nextChapters } = applyChapterSummariesToBook(book, chapterSummaries);
-        return {
-          ...book,
-          chapters: nextChapters,
-          entities: merged,
-          settings: {
-            ...book.settings,
-            customDictionary: Array.from(new Set([...book.settings.customDictionary, ...addedNames]))
-          }
-        };
-      });
-      const savingsNote =
-        contextStats.savingsPercent > 0 ? ` · saved ${contextStats.savingsPercent}% tokens` : '';
-      const msg =
-        extracted.length > 0
-          ? `Story Bible scan complete — found ${extracted.length} entries${savingsNote}`
-          : `Story Bible scan finished, but no new entries were returned${savingsNote}`;
-      setAiBanner({ tone: 'success', message: msg });
-      showToast(msg);
-    } catch (err) {
-      const msg = err instanceof Error ? `Story Bible scan failed: ${err.message}` : 'AI scan failed';
-      setAiBanner({ tone: 'error', message: msg });
-      showToast(msg);
-    } finally {
-      aiAbortRef.current = null;
-      setAiBusy(null);
-    }
-  };
-
-  const handleRunContinuityAuditAI = async () => {
-    if (activeBook && activeBook.entities.length === 0 && activeBook.plotThreads.length === 0) {
-      await handleFullManuscriptScanAI();
-      return;
-    }
-    const cfg = requireAIConfig();
-    if (!cfg || !activeBook) return;
-    if (cfg.provider === 'webchat') {
-      setWebChatKind('continuity');
-      return;
-    }
-    aiAbortRef.current?.abort();
-    const controller = new AbortController();
-    aiAbortRef.current = controller;
-    try {
-      setAiBusy('continuity');
-      const label = 'Auditing Continuity';
-      setAiBanner({ tone: 'busy', message: `${label}…` });
-      const { conflicts: found, chapterSummaries, contextStats } =
-        await auditCrossChapterContinuity(cfg, activeBook, {
-          signal: controller.signal,
-          onProgress: (ev) => setAiBanner({ tone: 'busy', message: formatAIProgress(label, ev) })
-        });
-      updateActiveBook((book) => {
-        const { chapters: nextChapters } = applyChapterSummariesToBook(book, chapterSummaries);
-        return {
-          ...book,
-          chapters: nextChapters,
-          conflicts: mergeContinuityConflicts(book.conflicts, found)
-        };
-      });
-      const savingsNote =
-        contextStats.savingsPercent > 0 ? ` (saved ${contextStats.savingsPercent}% tokens)` : '';
-      const msg =
-        found.length > 0
-          ? `Continuity audit found ${found.length} grounded check${found.length === 1 ? '' : 's'}${savingsNote}`
-          : `Continuity audit complete — no contradictions found${savingsNote}`;
-      setAiBanner({ tone: 'success', message: msg });
-      showToast(msg);
-    } catch (err) {
-      const msg =
-        err instanceof Error ? `Continuity audit failed: ${err.message}` : 'Continuity audit failed';
-      setAiBanner({ tone: 'error', message: msg });
-      showToast(msg);
-    } finally {
-      aiAbortRef.current = null;
-      setAiBusy(null);
-    }
-  };
-
-  const handleAuditPlotThreadsAI = async () => {
-    if (activeBook && activeBook.entities.length === 0 && activeBook.conflicts.length === 0) {
-      await handleFullManuscriptScanAI();
-      return;
-    }
-    const cfg = requireAIConfig();
-    if (!cfg || !activeBook) return;
-    if (cfg.provider === 'webchat') {
-      setWebChatKind('plot');
-      return;
-    }
-    aiAbortRef.current?.abort();
-    const controller = new AbortController();
-    aiAbortRef.current = controller;
-    try {
-      setAiBusy('plot');
-      const label = 'Mapping Plot Threads';
-      setAiBanner({ tone: 'busy', message: `${label}…` });
-      const { threads, chapterSummaries, contextStats } = await auditPlotThreadsAndTimeline(
-        cfg,
-        activeBook,
-        {
-          signal: controller.signal,
-          onProgress: (ev) => setAiBanner({ tone: 'busy', message: formatAIProgress(label, ev) })
-        }
-      );
-      updateActiveBook((book) => {
-        const { chapters: nextChapters } = applyChapterSummariesToBook(book, chapterSummaries);
-        return {
-          ...book,
-          chapters: nextChapters,
-          plotThreads: threads.length > 0 ? threads : book.plotThreads
-        };
-      });
-      const savingsNote =
-        contextStats.savingsPercent > 0 ? ` (saved ${contextStats.savingsPercent}% tokens)` : '';
-      const msg = `Plot audit mapped ${threads.length} story threads${savingsNote}`;
-      setAiBanner({ tone: 'success', message: msg });
-      showToast(msg);
-    } catch (err) {
-      const msg = err instanceof Error ? `Plot audit failed: ${err.message}` : 'Plot audit failed';
-      setAiBanner({ tone: 'error', message: msg });
-      showToast(msg);
-    } finally {
-      aiAbortRef.current = null;
-      setAiBusy(null);
-    }
-  };
-
   const handleClearAICache = () => {
     updateActiveBook((book) => ({
       ...book,
@@ -1442,7 +1285,7 @@ export default function App() {
     ? activeBook.entities.find((e) => e.id === resolvingConflict.entityId)
     : undefined;
 
-  const isFullWidthView = mode === 'plot' || resolvingConflict !== null;
+  const isFullWidthView = resolvingConflict !== null;
 
   return (
     <div className="h-screen flex flex-col bg-[var(--bg-canvas)] text-[var(--ink-primary)] overflow-hidden">
@@ -1516,20 +1359,6 @@ export default function App() {
             <span className="hidden lg:inline">
               {aiBusy === 'full' ? 'Scanning…' : 'Scan Book'}
             </span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => (showReadAloud ? stopSpeech() : startSpeech())}
-            title="Read Aloud"
-            className={`inline-flex items-center gap-1.5 px-2 py-1.5 rounded-md text-xs transition-colors cursor-pointer ${
-              showReadAloud
-                ? 'bg-[var(--amber-tint)] text-[var(--amber-ink)] font-medium'
-                : 'text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] hover:bg-[var(--hover)]'
-            }`}
-          >
-            <Volume2 className="w-3.5 h-3.5" />
-            <span className="hidden xl:inline">Read</span>
           </button>
 
           <button
@@ -1695,6 +1524,7 @@ export default function App() {
                           onClick={() => {
                             setActiveChapterId(ch.id);
                             setLeftSection({ type: 'chapter', chapterId: ch.id });
+                            if (mode === 'plot') setMode('write');
                           }}
                           className="flex-1 text-left truncate cursor-pointer"
                         >
@@ -1761,15 +1591,21 @@ export default function App() {
 
               <div className="pt-5 border-t border-[var(--border-hairline)]">
                 <span className="block px-2 mb-2 text-[10px] font-semibold uppercase tracking-[0.14em] text-[var(--ink-muted)]">
-                  Story Bible
+                  {activeBook.settings.bookType === 'nonfiction' ? 'Reference Bible' : 'Story Bible'}
                 </span>
                 <div className="space-y-0.5">
                   {(
-                    [
-                      { id: 'characters', label: 'Characters' },
-                      { id: 'locations', label: 'Locations' },
-                      { id: 'items-lore', label: 'Items & Lore' }
-                    ] as const
+                    activeBook.settings.bookType === 'nonfiction'
+                      ? ([
+                          { id: 'characters', label: 'People' },
+                          { id: 'locations', label: 'Places & Orgs' },
+                          { id: 'items-lore', label: 'Concepts & Terms' }
+                        ] as const)
+                      : ([
+                          { id: 'characters', label: 'Characters' },
+                          { id: 'locations', label: 'Locations' },
+                          { id: 'items-lore', label: 'Items & Lore' }
+                        ] as const)
                   ).map((item) => {
                     const isSelected =
                       leftSection.type === 'story-bible' && leftSection.category === item.id;
@@ -1780,6 +1616,7 @@ export default function App() {
                         key={item.id}
                         type="button"
                         onClick={() => {
+                          setResolvingConflictId(null);
                           setLeftSection({ type: 'story-bible', category: item.id });
                           setSelectedEntityId(null);
                         }}
@@ -1803,7 +1640,10 @@ export default function App() {
             <div className="p-3 border-t border-[var(--border-hairline)]">
               <button
                 type="button"
-                onClick={() => setLeftSection({ type: 'settings' })}
+                onClick={() => {
+                  setResolvingConflictId(null);
+                  setLeftSection({ type: 'settings' });
+                }}
                 className={`w-full flex items-center gap-2 px-2 py-1.5 rounded-md text-xs transition-colors cursor-pointer ${
                   leftSection.type === 'settings'
                     ? 'bg-[var(--bg-subtle)] text-[var(--ink-primary)] font-medium'
@@ -1845,27 +1685,13 @@ export default function App() {
               setLeftSection({ type: 'story-bible', category: ent.category });
             }}
           />
-        ) : mode === 'plot' ? (
-          <PlotBoardView
-            chapters={activeBook.chapters}
-            activeChapterNumber={activeChapter.number}
-            threads={activeBook.plotThreads}
-            isAuditingPlot={aiBusy === 'plot' || aiBusy === 'full'}
-            onAuditPlotThreads={() => void handleAuditPlotThreadsAI()}
-            onJumpToChapterNumber={handleJumpToChapterNumber}
-            onToggleThreadResolved={handleToggleThreadResolved}
-            onUpdateThread={handleUpdateThread}
-            onDeleteThread={handleDeleteThread}
-            onAddThread={handleAddThread}
-          />
         ) : leftSection.type === 'story-bible' ? (
           <StoryBibleView
+            bookType={activeBook.settings.bookType}
             category={leftSection.category}
             entities={activeBook.entities}
             activeChapter={activeChapter}
             selectedEntityId={selectedEntityId}
-            isScanning={aiBusy === 'bible' || aiBusy === 'full'}
-            onScanManuscript={() => void handleScanStoryBibleAI()}
             onJumpToChapter={handleJumpToChapter}
             onAddEntity={(cat) => handleQuickAddEntity('New Entry', cat)}
             onUpdateEntity={handleUpdateEntity}
@@ -1885,6 +1711,16 @@ export default function App() {
             onOpenAISetup={() => setShowAISetupModal(true)}
             onClearAICache={handleClearAICache}
           />
+        ) : mode === 'plot' ? (
+          <PlotBoardView
+            chapters={activeBook.chapters}
+            threads={activeBook.plotThreads}
+            onJumpToChapterNumber={handleJumpToChapterNumber}
+            onToggleThreadResolved={handleToggleThreadResolved}
+            onUpdateThread={handleUpdateThread}
+            onDeleteThread={handleDeleteThread}
+            onAddThread={handleAddThread}
+          />
         ) : mode === 'write' ? (
           <WriteView
             chapter={activeChapter}
@@ -1893,8 +1729,10 @@ export default function App() {
             dailyWordGoal={activeBook.settings.dailyWordGoal}
             isFocusMode={isFocusMode}
             showSceneCast={showSceneCast}
+            showReadAloud={showReadAloud}
             onToggleFocusMode={() => setIsFocusMode((f) => !f)}
             onToggleSceneCast={() => setShowSceneCast((s) => !s)}
+            onToggleReadAloud={() => (showReadAloud ? stopSpeech() : startSpeech())}
             onUpdateParagraphs={handleUpdateParagraphs}
             onReplaceInWholeBook={handleReplaceInWholeBook}
             onUpdateChapterMeta={handleUpdateChapterMeta}
@@ -1916,9 +1754,7 @@ export default function App() {
             mechanicsAlerts={activeMechanicsAlerts}
             polishNotes={activePolishNotes}
             isFocusMode={isFocusMode}
-            isAuditingContinuity={aiBusy === 'continuity' || aiBusy === 'full'}
             isAuditingPolish={aiBusy === 'polish'}
-            onRunContinuityAudit={() => void handleRunContinuityAuditAI()}
             onRunPolishAudit={() => void handleRunPolishAuditAI()}
             onOpenConflictResolver={(id) => setResolvingConflictId(id)}
             onQuickDismissConflict={(id) => handleResolveConflict(id, 'dismiss')}

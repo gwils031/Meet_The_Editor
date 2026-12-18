@@ -14,9 +14,7 @@ interface AnnotatedLensViewProps {
   mechanicsAlerts: MechanicsAlert[];
   polishNotes: PolishNote[];
   isFocusMode: boolean;
-  isAuditingContinuity: boolean;
   isAuditingPolish: boolean;
-  onRunContinuityAudit: () => void;
   onRunPolishAudit: () => void;
   onOpenConflictResolver: (conflictId: string) => void;
   onQuickDismissConflict: (conflictId: string) => void;
@@ -81,9 +79,7 @@ export function AnnotatedLensView({
   mechanicsAlerts,
   polishNotes,
   isFocusMode,
-  isAuditingContinuity,
   isAuditingPolish,
-  onRunContinuityAudit,
   onRunPolishAudit,
   onOpenConflictResolver,
   onQuickDismissConflict,
@@ -621,16 +617,6 @@ export function AnnotatedLensView({
                   : 'Prose Polish'}
             </span>
             <div className="flex items-center gap-2.5">
-              {lens === 'continuity' ? (
-                <button
-                  type="button"
-                  disabled={isAuditingContinuity}
-                  onClick={onRunContinuityAudit}
-                  className="text-[11px] font-medium text-[var(--amber-ink)] hover:underline underline-offset-2 disabled:opacity-50 cursor-pointer"
-                >
-                  {isAuditingContinuity ? 'Auditing…' : 'Run audit'}
-                </button>
-              ) : null}
               {lens === 'polish' ? (
                 <button
                   type="button"

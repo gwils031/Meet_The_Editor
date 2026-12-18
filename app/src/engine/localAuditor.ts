@@ -253,8 +253,85 @@ export function auditChapterMechanics(
     });
   }
 
-  // 4. Unclosed dialogue quotes per paragraph
+  // 3c. Dialogue tag punctuation ("Hello." she said. -> "Hello," she said.)
+  const dialogueTagRe =
+    /([^"\u201C\u201D\n]{1,24})\.(["\u201D])\s+(said|asked|replied|whispered|muttered|murmured|called|shouted|answered|added|continued|insisted|admitted|warned)\b/g;
+  for (const match of chapterText.matchAll(dialogueTagRe)) {
+    const full = match[0];
+    const wordBefore = match[1];
+    const closeQuote = match[2];
+    const verb = match[3];
+    const fixed = `${wordBefore},${closeQuote} ${verb}`;
+    pushAlert({
+      id: `mech-dlg-${chapter.id}-${full}`,
+      chapterId: chapter.id,
+      category: 'Punctuation Alert',
+      title: `Dialogue tag punctuation`,
+      description: `Use a comma instead of a period before a lowercase dialogue tag (“${verb}”).`,
+      matchText: full,
+      replacement: fixed,
+      fixLabel: `Change to “${fixed.trim()}”`,
+      status: 'open'
+    });
+  }
+
+  // 3d. Straight vs. curly apostrophe consistency across the manuscript
+  const curlyCount = (book.chapters.map((c) => c.paragraphs.join(' ')).join(' ').match(/\u2019/g) ?? []).length;
+  const straightCount = (book.chapters.map((c) => c.paragraphs.join(' ')).join(' ').match(/[A-Za-z]'[A-Za-z]/g) ?? []).length;
+  if (curlyCount >= 10 && curlyCount > straightCount * 3) {
+    const strayStraightRe = /\b([A-Za-z]+)'([A-Za-z]+)\b/g;
+    for (const match of chapterText.matchAll(strayStraightRe)) {
+      const full = match[0];
+      const fixed = `${match[1]}\u2019${match[2]}`;
+      pushAlert({
+        id: `mech-apos-${chapter.id}-${full}`,
+        chapterId: chapter.id,
+        category: 'Punctuation Alert',
+        title: `Straight apostrophe: '${full}'`,
+        description: `The rest of your manuscript uses curly apostrophes (’), while '${full}' uses a straight apostrophe.`,
+        matchText: full,
+        replacement: fixed,
+        fixLabel: `Change to ${fixed}`,
+        status: 'open'
+      });
+    }
+  }
+
+  // 3e. Stray double spaces inside prose
+  const doubleSpaceRe = /([A-Za-z0-9.,;!?])  +([A-Za-z0-9"\u201C])/g;
+  for (const match of chapterText.matchAll(doubleSpaceRe)) {
+    const full = match[0];
+    const fixed = `${match[1]} ${match[2]}`;
+    pushAlert({
+      id: `mech-dblsp-${chapter.id}-${full}`,
+      chapterId: chapter.id,
+      category: 'Punctuation Alert',
+      title: `Extra space: '${full}'`,
+      description: `Stray double space detected between words or sentences.`,
+      matchText: full,
+      replacement: fixed,
+      fixLabel: `Fix spacing`,
+      status: 'open'
+    });
+  }
+
+  // 4. Unclosed dialogue quotes & unclosed *italics* per paragraph
   chapter.paragraphs.forEach((para, idx) => {
+    const stripped = para.replace(/\*\*[^*]+\*\*/g, '').replace(/^\s*\*\s*\*\s*\*\s*$/, '');
+    const singleStars = (stripped.match(/\*/g) ?? []).length;
+    if (singleStars % 2 === 1) {
+      const snippet = para.slice(0, Math.min(48, para.length)).trim();
+      pushAlert({
+        id: `mech-ital-${chapter.id}-p${idx}`,
+        chapterId: chapter.id,
+        category: 'Punctuation Alert',
+        title: `Unclosed italics (*) in paragraph ${idx + 1}`,
+        description: `Paragraph ${idx + 1} has an odd number of '*' italics markers.`,
+        matchText: snippet,
+        fixLabel: `Check italics in paragraph ${idx + 1}`,
+        status: 'open'
+      });
+    }
     const straightCount = (para.match(/"/g) ?? []).length;
     const openCurly = (para.match(/“/g) ?? []).length;
     const closeCurly = (para.match(/”/g) ?? []).length;

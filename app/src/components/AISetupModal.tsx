@@ -21,6 +21,9 @@ export function AISetupModal({
   onClose
 }: AISetupModalProps) {
   const [draft, setDraft] = useState<AIConfig>(config);
+  const [showMoreProviders, setShowMoreProviders] = useState(
+    () => config.provider === 'openai' || config.provider === 'anthropic' || config.provider === 'ollama'
+  );
   const [testing, setTesting] = useState(false);
   const [testResult, setTestResult] = useState<{ ok: boolean; message: string } | null>(null);
   const backupInputRef = useRef<HTMLInputElement | null>(null);
@@ -77,22 +80,20 @@ export function AISetupModal({
         </div>
 
         <div className="p-6 space-y-5 max-h-[80vh] overflow-y-auto">
-          {/* Provider Selector */}
-          <div>
-            <label className="text-[11px] font-semibold uppercase tracking-[0.12em] text-[var(--ink-secondary)] block mb-2">
+          {/* Provider Selector (2 clear free choices up front; advanced providers tucked away) */}
+          <div className="space-y-2.5">
+            <label className="text-[11px] font-semibold uppercase tracking-[0.12em] text-[var(--ink-secondary)] block">
               Choose Your AI Provider
             </label>
             <div className="grid grid-cols-2 gap-2">
-              {(['gemini', 'webchat', 'openai', 'anthropic', 'ollama'] as const).map((id) => {
+              {(['gemini', 'webchat'] as const).map((id) => {
                 const active = draft.provider === id;
                 return (
                   <button
                     key={id}
                     type="button"
                     onClick={() => handleSelectProvider(id)}
-                    className={`px-3 py-2 rounded-lg text-left text-xs border transition-colors cursor-pointer ${
-                      id === 'ollama' ? 'col-span-2' : ''
-                    } ${
+                    className={`px-3 py-2.5 rounded-lg text-left text-xs border transition-colors cursor-pointer ${
                       active
                         ? 'bg-[var(--amber-tint)] border-[var(--amber-accent)] text-[var(--ink-primary)] font-medium'
                         : 'bg-[var(--bg-canvas)] border-[var(--border-hairline)] text-[var(--ink-secondary)] hover:border-[var(--border-strong)]'
@@ -103,6 +104,38 @@ export function AISetupModal({
                 );
               })}
             </div>
+
+            <button
+              type="button"
+              onClick={() => setShowMoreProviders((v) => !v)}
+              className="text-[11px] text-[var(--ink-muted)] hover:text-[var(--ink-primary)] underline underline-offset-2 cursor-pointer"
+            >
+              {showMoreProviders
+                ? 'Hide other providers'
+                : 'More providers (OpenAI, Claude, Local Ollama)'}
+            </button>
+
+            {showMoreProviders ? (
+              <div className="grid grid-cols-3 gap-2 pt-1">
+                {(['openai', 'anthropic', 'ollama'] as const).map((id) => {
+                  const active = draft.provider === id;
+                  return (
+                    <button
+                      key={id}
+                      type="button"
+                      onClick={() => handleSelectProvider(id)}
+                      className={`px-2.5 py-2 rounded-lg text-left text-[11px] border transition-colors cursor-pointer ${
+                        active
+                          ? 'bg-[var(--amber-tint)] border-[var(--amber-accent)] text-[var(--ink-primary)] font-medium'
+                          : 'bg-[var(--bg-canvas)] border-[var(--border-hairline)] text-[var(--ink-secondary)] hover:border-[var(--border-strong)]'
+                      }`}
+                    >
+                      {PROVIDER_PRESETS[id].label}
+                    </button>
+                  );
+                })}
+              </div>
+            ) : null}
           </div>
 
           {/* API Key or Local URL */}

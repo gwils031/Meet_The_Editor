@@ -3,12 +3,11 @@ import { useMemo, useRef, useState } from 'react';
 import type { Chapter, StoryBibleEntity } from '../types';
 
 interface StoryBibleViewProps {
+  bookType?: 'fiction' | 'nonfiction';
   category: 'characters' | 'locations' | 'items-lore';
   entities: StoryBibleEntity[];
   activeChapter: Chapter;
   selectedEntityId: string | null;
-  isScanning: boolean;
-  onScanManuscript: () => void;
   onJumpToChapter: (chapterId: string) => void;
   onAddEntity: (category: 'characters' | 'locations' | 'items-lore') => void;
   onUpdateEntity: (entity: StoryBibleEntity) => void;
@@ -57,20 +56,25 @@ function compressImageToDataUrl(file: File): Promise<string> {
   });
 }
 
+const NONFICTION_CATEGORY_TITLES: Record<'characters' | 'locations' | 'items-lore', string> = {
+  characters: 'People & Subjects',
+  locations: 'Places & Organizations',
+  'items-lore': 'Concepts & Sources'
+};
+
 export function StoryBibleView({
+  bookType = 'fiction',
   category,
   entities,
   activeChapter,
   selectedEntityId,
-  isScanning,
-  onScanManuscript,
   onJumpToChapter,
   onAddEntity,
   onUpdateEntity,
   onDeleteEntity,
   onToast
 }: StoryBibleViewProps) {
-  const [filterMode, setFilterMode] = useState<'current-chapter' | 'all' | 'needs-review'>('all');
+  const [filterMode, setFilterMode] = useState<'current-chapter' | 'all'>('all');
   const [search, setSearch] = useState('');
   const [editingId, setEditingId] = useState<string | null>(null);
   const [uploadTargetId, setUploadTargetId] = useState<string | null>(null);
@@ -104,7 +108,6 @@ export function StoryBibleView({
   const visibleEntities = useMemo(() => {
     return categoryEntities.filter((ent) => {
       if (filterMode === 'current-chapter' && !inCurrentChapterIds.has(ent.id)) return false;
-      if (filterMode === 'needs-review' && !ent.needsReview) return false;
       if (search.trim()) {
         const q = search.toLowerCase();
         return (
@@ -116,8 +119,6 @@ export function StoryBibleView({
       return true;
     });
   }, [categoryEntities, filterMode, inCurrentChapterIds, search]);
-
-  const needsReviewCount = categoryEntities.filter((e) => e.needsReview).length;
 
   const handleImageFile = async (file: File) => {
     if (!uploadTargetId) return;
@@ -153,31 +154,23 @@ export function StoryBibleView({
         <div className="flex items-end justify-between gap-4 mb-6">
           <div>
             <p className="text-[11px] uppercase tracking-[0.14em] text-[var(--ink-muted)] mb-1">
-              Story Bible
+              {bookType === 'nonfiction' ? 'Reference Bible' : 'Story Bible'}
             </p>
             <h1 className="font-serif-book text-3xl font-normal tracking-tight">
-              {CATEGORY_TITLES[category]}
+              {bookType === 'nonfiction'
+                ? NONFICTION_CATEGORY_TITLES[category]
+                : CATEGORY_TITLES[category]}
             </h1>
           </div>
 
-          <div className="flex items-center gap-2">
-            <button
-              type="button"
-              disabled={isScanning}
-              onClick={onScanManuscript}
-              className="px-3 py-1.5 rounded-md text-xs font-medium border border-[var(--border-strong)] text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] hover:bg-[var(--hover)] disabled:opacity-50 cursor-pointer"
-            >
-              {isScanning ? 'Scanning manuscript…' : 'Auto-scan draft'}
-            </button>
-            <button
-              type="button"
-              onClick={() => onAddEntity(category)}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-medium bg-[var(--ink-primary)] text-[var(--bg-canvas)] hover:opacity-90 cursor-pointer"
-            >
-              <Plus className="w-3.5 h-3.5" />
-              <span>New {CATEGORY_SINGULAR[category]}</span>
-            </button>
-          </div>
+          <button
+            type="button"
+            onClick={() => onAddEntity(category)}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-medium bg-[var(--ink-primary)] text-[var(--bg-canvas)] hover:opacity-90 cursor-pointer"
+          >
+            <Plus className="w-3.5 h-3.5" />
+            <span>New {CATEGORY_SINGULAR[category]}</span>
+          </button>
         </div>
 
         {/* Quiet Filter Row */}
@@ -205,19 +198,6 @@ export function StoryBibleView({
             >
               All ({categoryEntities.length})
             </button>
-            {needsReviewCount > 0 ? (
-              <button
-                type="button"
-                onClick={() => setFilterMode('needs-review')}
-                className={`pb-1.5 -mb-[17px] border-b-2 transition-colors cursor-pointer ${
-                  filterMode === 'needs-review'
-                    ? 'border-[var(--terra-accent)] text-[var(--terra-ink)] font-medium'
-                    : 'border-transparent text-[var(--terra-ink)]/80 hover:text-[var(--terra-ink)]'
-                }`}
-              >
-                Needs Review ({needsReviewCount})
-              </button>
-            ) : null}
           </div>
 
           <div className="relative">

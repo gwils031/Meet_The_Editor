@@ -1149,6 +1149,41 @@ export default function App() {
     }
   };
 
+  const handleToggleReviewFindingAddressed = (findingId: string) => {
+    updateActiveBook((book) => {
+      if (!book.editorialReview) return book;
+      return {
+        ...book,
+        editorialReview: {
+          ...book.editorialReview,
+          sections: book.editorialReview.sections.map((sec) => ({
+            ...sec,
+            findings: sec.findings.map((f, fIdx) => {
+              const id = f.id || `finding-${sec.key}-${fIdx}`;
+              return id === findingId ? { ...f, id, addressed: !f.addressed } : f;
+            })
+          }))
+        }
+      };
+    });
+  };
+
+  const handleToggleReviewPriorityAddressed = (priorityIndex: number) => {
+    updateActiveBook((book) => {
+      if (!book.editorialReview) return book;
+      const current = new Set(book.editorialReview.addressedPriorities ?? []);
+      if (current.has(priorityIndex)) current.delete(priorityIndex);
+      else current.add(priorityIndex);
+      return {
+        ...book,
+        editorialReview: {
+          ...book.editorialReview,
+          addressedPriorities: Array.from(current).sort((a, b) => a - b)
+        }
+      };
+    });
+  };
+
   const handleClearAICache = () => {
     updateActiveBook((book) => ({
       ...book,
@@ -1773,6 +1808,8 @@ export default function App() {
             isRunning={aiBusy === 'review'}
             onRunReview={() => void handleRunEditorialReviewAI()}
             onJumpToChapterNumber={handleJumpToChapterNumber}
+            onToggleFindingAddressed={handleToggleReviewFindingAddressed}
+            onTogglePriorityAddressed={handleToggleReviewPriorityAddressed}
           />
         ) : mode === 'write' ? (
           <WriteView

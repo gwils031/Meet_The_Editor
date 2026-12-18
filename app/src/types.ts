@@ -157,12 +157,23 @@ export interface EditorialReviewEvidence {
 }
 
 export interface EditorialReviewFinding {
+  id?: string;
   title: string;
   severity: 'major' | 'moderate' | 'note';
   detail: string;
+  whyItMatters?: string;
+  howToFix?: string[];
   suggestion: string;
   chapters: number[];
   evidence: EditorialReviewEvidence[];
+  addressed?: boolean;
+}
+
+export interface EditorialReviewChapterNote {
+  chapterNumber: number;
+  roleInArc: string;
+  assessment: string;
+  keyFix: string;
 }
 
 export interface EditorialReviewSection {
@@ -184,7 +195,9 @@ export interface EditorialReviewReport {
   overview: string;
   strengths: EditorialReviewStrength[];
   sections: EditorialReviewSection[];
+  chapterNotes?: EditorialReviewChapterNote[];
   priorities: string[];
+  addressedPriorities?: number[];
 }
 
 export interface BookProject {

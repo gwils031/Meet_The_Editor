@@ -2,6 +2,7 @@ import { jsonrepair } from 'jsonrepair';
 import type {
   AIConfig,
   BookProject,
+  EditorialReviewChapterNote,
   EditorialReviewEvidence,
   EditorialReviewFinding,
   EditorialReviewReport,
@@ -135,7 +136,6 @@ function parseJsonResponse<T>(raw: string | null | undefined): T {
   try {
     return JSON.parse(candidate) as T;
   } catch {
-    // Extract outermost braces if extra prose wrapped the JSON
     const firstBrace = candidate.indexOf('{');
     const lastBrace = candidate.lastIndexOf('}');
     const slice =
@@ -158,16 +158,21 @@ const EDITORIAL_REVIEW_SCHEMA: Record<string, unknown> = {
   properties: {
     overview: {
       type: 'string',
-      description: '2-4 sentence candid, constructive senior developmental editor assessment of the manuscript.'
+      description:
+        'A substantive 2-3 paragraph (separated by \\n\\n) senior developmental editor opening letter: what makes the premise/book compelling, a candid diagnosis of where the draft currently breaks down, and the core structural shift needed in revision.'
     },
     strengths: {
       type: 'array',
-      description: '3-5 genuine strengths of the manuscript (atmosphere, core concept, voice, argument, structure).',
+      description:
+        'Substantive strengths of the manuscript worth preserving in revision (scale count dynamically to genuine strengths).',
       items: {
         type: 'object',
         properties: {
-          title: { type: 'string', description: 'Short 3-6 word headline of what works well.' },
-          detail: { type: 'string', description: '1-2 sentences explaining why this strength resonates.' },
+          title: { type: 'string', description: 'Short 3-7 word headline of what works well.' },
+          detail: {
+            type: 'string',
+            description: '2-3 sentences explaining specifically how this element works and why to protect it during rewrites.'
+          },
           chapterNumber: { type: 'integer', description: 'Chapter number exemplifying this strength.' },
           paragraphId: { type: 'string', description: 'Exact [Cx.Py] coordinate of supporting passage.' },
           quote: { type: 'string', description: 'Short verbatim quote copied directly from that paragraph.' }
@@ -177,7 +182,8 @@ const EDITORIAL_REVIEW_SCHEMA: Record<string, unknown> = {
     },
     sections: {
       type: 'array',
-      description: 'Five developmental editorial lens sections covering the full manuscript.',
+      description:
+        'Five developmental editorial lens sections covering the full manuscript. Scale finding count dynamically based on real issues present; omit filler when a lens has no real issues.',
       items: {
         type: 'object',
         properties: {
@@ -198,23 +204,36 @@ const EDITORIAL_REVIEW_SCHEMA: Record<string, unknown> = {
           },
           findings: {
             type: 'array',
-            description: '2-5 specific, actionable developmental findings in this lens.',
+            description:
+              'Real, substantive developmental findings in this lens. Include as many genuine issues as exist (0 if clean; do not pad or truncate significant issues).',
             items: {
               type: 'object',
               properties: {
-                title: { type: 'string', description: 'Concise 4-9 word summary of the editorial issue.' },
+                title: { type: 'string', description: 'Concise 4-10 word summary of the editorial issue.' },
                 severity: {
                   type: 'string',
                   enum: ['major', 'moderate', 'note'],
-                  description: 'major for structural/logic gaps; moderate for pacing/voice friction; note for finer observations.'
+                  description: 'major for structural/logic gaps; moderate for pacing/voice friction; note for finer developmental observations.'
                 },
                 detail: {
                   type: 'string',
-                  description: 'Specific, editor-voice diagnosis explaining what is happening on the page and why it matters to readers.'
+                  description:
+                    'Thorough 2-4 sentence editor diagnosis explaining specifically what is happening on the page, where it breaks down, and which chapters/beats are affected.'
+                },
+                whyItMatters: {
+                  type: 'string',
+                  description:
+                    '1-2 sentences explaining how this hurts reader comprehension, tension, trust, or emotional/intellectual payoff.'
+                },
+                howToFix: {
+                  type: 'array',
+                  items: { type: 'string' },
+                  description:
+                    '2-3 concrete, step-by-step revision actions telling the writer specifically what scene, beat, rule, or clarification to add, cut, or reshape.'
                 },
                 suggestion: {
                   type: 'string',
-                  description: 'Concrete, actionable revision suggestion showing how the author can address it.'
+                  description: 'Concise 1-line summary of the primary revision step.'
                 },
                 chapters: {
                   type: 'array',
@@ -223,7 +242,7 @@ const EDITORIAL_REVIEW_SCHEMA: Record<string, unknown> = {
                 },
                 evidence: {
                   type: 'array',
-                  description: '1-3 short verbatim quotes from the manuscript grounding this finding.',
+                  description: '1-4 short verbatim quotes from the manuscript grounding this finding.',
                   items: {
                     type: 'object',
                     properties: {
@@ -235,24 +254,70 @@ const EDITORIAL_REVIEW_SCHEMA: Record<string, unknown> = {
                   }
                 }
               },
-              required: ['title', 'severity', 'detail', 'suggestion', 'chapters', 'evidence']
+              required: [
+                'title',
+                'severity',
+                'detail',
+                'whyItMatters',
+                'howToFix',
+                'suggestion',
+                'chapters',
+                'evidence'
+              ]
             }
           }
         },
         required: ['key', 'title', 'findings']
       }
     },
+    chapterNotes: {
+      type: 'array',
+      description: 'Chapter-by-chapter structural breakdown covering every chapter in the manuscript.',
+      items: {
+        type: 'object',
+        properties: {
+          chapterNumber: { type: 'integer', description: 'Exact chapter number.' },
+          roleInArc: {
+            type: 'string',
+            description: 'Concise 4-8 word summary of what structural job this chapter does in the book.'
+          },
+          assessment: {
+            type: 'string',
+            description: '1-3 sentence candid evaluation of whether the chapter fulfills that job effectively.'
+          },
+          keyFix: {
+            type: 'string',
+            description: 'The single highest-leverage structural revision to make in this chapter.'
+          }
+        },
+        required: ['chapterNumber', 'roleInArc', 'assessment', 'keyFix']
+      }
+    },
     priorities: {
       type: 'array',
-      description: 'Top 5-8 ordered revision priorities from highest to lowest structural impact.',
+      description:
+        'Ordered revision roadmap (highest structural impact first), telling the author the exact sequence of big-picture passes to tackle.',
       items: { type: 'string' }
     }
   },
-  required: ['overview', 'strengths', 'sections', 'priorities']
+  required: ['overview', 'strengths', 'sections', 'chapterNotes', 'priorities']
 };
+
+function describeBookScale(totalWords: number, chapterCount: number): string {
+  if (totalWords < 15_000) {
+    return `Short / Novella-scale manuscript (${totalWords.toLocaleString()} words across ${chapterCount} chapter${chapterCount === 1 ? '' : 's'})`;
+  }
+  if (totalWords <= 50_000) {
+    return `Standard-length manuscript (${totalWords.toLocaleString()} words across ${chapterCount} chapters)`;
+  }
+  return `Full-length book (${totalWords.toLocaleString()} words across ${chapterCount} chapters)`;
+}
 
 function buildEditorialReviewPrompt(book: BookProject): { system: string; user: string } {
   const isNonfiction = book.settings.bookType === 'nonfiction';
+  const totalWords = book.chapters.reduce((sum, ch) => sum + ch.wordCount, 0);
+  const scaleNote = describeBookScale(totalWords, book.chapters.length);
+
   const lensSpec = isNonfiction
     ? `Cover these 5 lenses in "sections" using the exact keys:
 1. key: "logic-and-rules" — title: "Logic, Evidence & Definitions": Flag unsupported claims, missing premises, undefined core terms, or assertions that contradict earlier claims without reconciliation.
@@ -261,24 +326,29 @@ function buildEditorialReviewPrompt(book: BookProject): { system: string; user: 
 4. key: "structure-and-pacing" — title: "Structure, Causality & Flow": Flag uneven chapter balance, transitions that don't earn the next chapter, buried key points, or redundant sections.
 5. key: "ending-and-payoff" — title: "Conclusion & Payoff": Evaluate whether the ending delivers on the opening promise, answers the central question, and gives the reader clear closure.`
     : `Cover these 5 lenses in "sections" using the exact keys:
-1. key: "logic-and-rules" — title: "Logic, World Rules & Paradoxes": Identify unexplained mechanics, missing causal rules, or unclear stakes. IMPORTANT EDITORIAL DISTINCTION: Deliberate contradictions or surreal/speculative paradoxes can be powerful literary devices, whereas unexplained contradictions look like authorial mistakes. Explicitly distinguish intentional paradoxes that need clearer internal rules from genuine unmotivated gaps.
-2. key: "character-or-argument" — title: "Character Motivation & Arcs": Flag shifting goals, abrupt acceptance of extraordinary events, inconsistent allegiances, unclear antagonists, or flattened emotional reactions.
-3. key: "dialogue-and-voice" — title: "Dialogue, Voice & Repetition": Flag repetitive Q&A evasiveness, characters sounding interchangeable, overused verbal tics/crutches, or exposition-heavy scenes.
-4. key: "structure-and-pacing" — title: "Structure, Causality & Pacing": Evaluate whether scenes cause the next scene, whether turns/reveals arrive at the right structural beat, and whether chapters feel balanced.
-5. key: "ending-and-payoff" — title: "Ending, Payoff & Closure": Evaluate whether the climax resolves the protagonist's opening objective, pays off major setups, and establishes what actually changed.`;
+1. key: "logic-and-rules" — title: "Logic, World Rules & Paradoxes": Identify unexplained mechanics, missing causal rules, unmotivated object/location logic, or unclear stakes. IMPORTANT EDITORIAL DISTINCTION: Deliberate contradictions or surreal/speculative paradoxes can be powerful literary devices, whereas unexplained contradictions read like authorial mistakes. Explicitly distinguish intentional paradoxes that need clearer internal rules from genuine gaps.
+2. key: "character-or-argument" — title: "Character Motivation & Arcs": Flag shifting goals, abrupt acceptance of extraordinary events, inconsistent allegiances, unclear antagonists, interchangeable voices, or flattened emotional reactions.
+3. key: "dialogue-and-voice" — title: "Dialogue, Voice & Repetition": Flag repetitive Q&A evasiveness, cryptic riddle-speak loops, characters sounding interchangeable, overused verbal tics/phrases, or exposition-heavy scenes.
+4. key: "structure-and-pacing" — title: "Structure, Causality & Pacing": Evaluate whether scenes cause the next scene (rather than episodic weirdness), whether reveals arrive at the right beat, whether early setups pay off, and whether chapters feel balanced.
+5. key: "ending-and-payoff" — title: "Ending, Payoff & Closure": Be candid about whether the climax mechanism actually makes causal sense, whether the protagonist's opening question is resolved, and whether the ending earns its final note.`;
 
-  const system = `You are a seasoned senior developmental book editor writing a candid, specific, and genuinely helpful Editorial Letter for an author.
-Every full-text paragraph in the manuscript is tagged with a coordinate like [C1.P0], [C3.P12].
+  const system = `You are a veteran senior developmental editor at a major publishing house writing a thorough, actionable Editorial Letter for a writer about to revise their draft.
+Every full-text paragraph in the manuscript is tagged with [Cx.Py].
+Manuscript scale: ${scaleNote}.
 
 ${lensSpec}
 
-STRICT RULES:
-- Base every observation strictly on the manuscript text. NEVER invent or paraphrase quotes — copy short verbatim phrases directly from the cited [Cx.Py] paragraph.
-- Do NOT duplicate surface typos or minor line-level copyedits unless part of a macro pattern; focus on big-picture developmental craft, clarity, causality, and reader experience.
-- Be specific, warm, and constructive—point out what works alongside what needs deeper structural revision.
-- Return strictly valid RFC 8259 JSON matching the requested schema.`;
+PROFESSIONAL STANDARDS (CRITICAL):
+1. **Dynamic Depth & Honest Scope:** Scale the number and depth of your findings naturally to the actual complexity and problems in THIS manuscript. Never artificially pad empty praise or invent fake issues just to fill slots—AND never truncate a complex manuscript down to 1-2 superficial notes per section when there are 4-6 real structural, causal, or character problems to unpack.
+2. **Zero Filler / Anti-Sycophancy:** NEVER create a finding whose message is "No changes needed" or "Everything works here." Praise belongs in "strengths" and "overview". Every item inside "sections[].findings" MUST be a real problem or opportunity for strengthening the manuscript. If a lens truly has zero issues, return "findings": [] for that section.
+3. **Actionable Revision Coaching:** An author should be able to open their manuscript and know *exactly* what to rewrite after reading your note. For every finding:
+   - Write a rigorous 2-4 sentence "detail" diagnosing what is happening on the page.
+   - Write "whyItMatters" explaining the impact on reader comprehension, tension, or payoff.
+   - Write 2-3 concrete "howToFix" steps naming specific scenes, beats, rules, or chapters to add, merge, cut, or clarify—avoid vague advice like "tighten pacing" or "deepen character".
+4. **Chapter-by-Chapter Breakdown:** Include one entry in "chapterNotes" for EVERY chapter in the manuscript (Ch. 1 through Ch. ${book.chapters.length}), naming its structural job, candidly assessing how well it works, and naming the single highest-leverage fix.
+5. **Strict Grounding:** NEVER invent or paraphrase quotes. Copy exact short verbatim phrases directly from the cited [Cx.Py] paragraph.
+6. Return strictly valid RFC 8259 JSON matching the requested schema.`;
 
-  const totalWords = book.chapters.reduce((sum, ch) => sum + ch.wordCount, 0);
   const manuscriptText =
     totalWords <= 35_000
       ? book.chapters
@@ -292,7 +362,7 @@ STRICT RULES:
   const bibleCompact =
     book.entities.length > 0
       ? book.entities
-          .slice(0, 35)
+          .slice(0, 40)
           .map((e) => `- ${e.name} (${e.category}): ${e.role}${e.summary ? ` — ${e.summary}` : ''}`)
           .join('\n')
       : '(None extracted yet)';
@@ -300,7 +370,7 @@ STRICT RULES:
   const threadsCompact =
     book.plotThreads.length > 0
       ? book.plotThreads
-          .slice(0, 20)
+          .slice(0, 25)
           .map((t) => `- ${t.title} [${t.status}, Ch. ${t.startChapter}->${t.endChapter}]: ${t.notes}`)
           .join('\n')
       : '(None mapped yet)';
@@ -309,7 +379,7 @@ STRICT RULES:
     ? `\nAuthor's Context & World Rules: ${book.settings.worldNotes.trim()}`
     : '';
 
-  const user = `Book: "${book.title}" | Type: ${isNonfiction ? 'Nonfiction' : 'Fiction'} (${book.genre || 'General'}) | POV: ${book.settings.pov} | Tense: ${book.settings.tense} | Words: ${totalWords.toLocaleString()}${worldNotes}
+  const user = `Book: "${book.title}" | Type: ${isNonfiction ? 'Nonfiction' : 'Fiction'} (${book.genre || 'General'}) | POV: ${book.settings.pov} | Tense: ${book.settings.tense} | Scale: ${scaleNote}${worldNotes}
 
 Reference Bible Summary:
 ${bibleCompact}
@@ -339,10 +409,18 @@ interface RawReviewPayload {
       title?: string;
       severity?: string;
       detail?: string;
+      whyItMatters?: string;
+      howToFix?: unknown;
       suggestion?: string;
       chapters?: unknown;
       evidence?: Array<{ chapterNumber?: number; paragraphId?: string; quote?: string }>;
     }>;
+  }>;
+  chapterNotes?: Array<{
+    chapterNumber?: number;
+    roleInArc?: string;
+    assessment?: string;
+    keyFix?: string;
   }>;
   priorities?: string[];
 }
@@ -372,7 +450,7 @@ export async function runEditorialReviewAI(
   const { system, user } = buildEditorialReviewPrompt(book);
   const runOpts: RunAIOptions = {
     jsonSchema: EDITORIAL_REVIEW_SCHEMA,
-    thinkingLevel: 'medium',
+    thinkingLevel: 'high',
     onProgress: (ev) =>
       options?.onProgress?.({
         ...ev,
@@ -416,31 +494,56 @@ export async function runEditorialReviewAI(
   const sections: EditorialReviewSection[] = (parsed.sections ?? [])
     .filter((sec) => Boolean(sec?.title?.trim()))
     .map((sec, idx) => {
+      const sectionKey = sec.key?.trim() || `section-${idx + 1}`;
       const findings: EditorialReviewFinding[] = (sec.findings ?? [])
         .filter((f) => Boolean(f?.title?.trim() && f?.detail?.trim()))
-        .map((f) => {
+        // Guard against filler "No changes needed" findings
+        .filter((f) => !/^\s*no changes needed/i.test(f.suggestion ?? ''))
+        .map((f, fIdx) => {
           const evidence = verifyEvidenceAgainstBook(book, f.evidence);
           const chapters = normalizeChapters(f.chapters, evidence);
           const sev: EditorialReviewFinding['severity'] =
             f.severity === 'major' || f.severity === 'moderate' ? f.severity : 'note';
+          const howToFix = Array.isArray(f.howToFix)
+            ? f.howToFix.map((s) => (typeof s === 'string' ? s.trim() : '')).filter(Boolean)
+            : [];
           return {
+            id: `finding-${sectionKey}-${fIdx}`,
             title: f.title!.trim(),
             severity: sev,
             detail: f.detail!.trim(),
-            suggestion: f.suggestion?.trim() || '',
+            whyItMatters: f.whyItMatters?.trim() || undefined,
+            howToFix: howToFix.length > 0 ? howToFix : undefined,
+            suggestion: f.suggestion?.trim() || howToFix[0] || '',
             chapters,
-            evidence
+            evidence,
+            addressed: false
           };
         })
         .filter((f) => f.chapters.length > 0 || f.evidence.length > 0 || f.detail.length > 0);
 
       return {
-        key: sec.key?.trim() || `section-${idx + 1}`,
+        key: sectionKey,
         title: sec.title!.trim(),
         findings
       };
     })
     .filter((sec) => sec.findings.length > 0);
+
+  const chapterNotes: EditorialReviewChapterNote[] = (parsed.chapterNotes ?? [])
+    .filter(
+      (cn) =>
+        typeof cn?.chapterNumber === 'number' &&
+        Number.isFinite(cn.chapterNumber) &&
+        Boolean(cn.roleInArc?.trim() || cn.assessment?.trim())
+    )
+    .map((cn) => ({
+      chapterNumber: Math.round(cn.chapterNumber!),
+      roleInArc: cn.roleInArc?.trim() || '',
+      assessment: cn.assessment?.trim() || '',
+      keyFix: cn.keyFix?.trim() || ''
+    }))
+    .sort((a, b) => a.chapterNumber - b.chapterNumber);
 
   return {
     generatedAt: new Date().toISOString(),
@@ -448,6 +551,8 @@ export async function runEditorialReviewAI(
     overview: parsed.overview?.trim() || 'Editorial review completed.',
     strengths,
     sections,
-    priorities: (parsed.priorities ?? []).map((p) => p.trim()).filter(Boolean)
+    chapterNotes: chapterNotes.length > 0 ? chapterNotes : undefined,
+    priorities: (parsed.priorities ?? []).map((p) => p.trim()).filter(Boolean),
+    addressedPriorities: []
   };
 }

@@ -496,37 +496,52 @@ const STORY_BIBLE_AND_PLOT_SCHEMA: Record<string, unknown> = {
   required: ['entities', 'plotThreads', 'chapterSummaries']
 };
 
-const CONTINUITY_SYSTEM_BASE = `You are an eagle-eyed book copyeditor performing a CROSS-CHAPTER CONSISTENCY & CONTINUITY AUDIT across fiction or nonfiction.
-Every paragraph is tagged with a coordinate like [C1.P0], [C3.P41].
+const CONTINUITY_TIMELINE_SYSTEM = `You are a specialist book fact-checker and chronology editor performing a focused TIMELINE, DATES, AGES & NUMBERS AUDIT (fiction or nonfiction, checking BOTH cross-chapter AND within-chapter).
+Every paragraph is tagged with [Cx.Py].
 
-YOUR JOB: Catch concrete cross-chapter detail discrepancies so the author can review them quickly (either fix an accidental slip or dismiss if intentional).
+YOUR ONLY FOCUS: Extract and cross-check EVERY explicit year, date, birth year, age, elapsed-time statement ("X years ago"), time of day, and specific count/number in the manuscript.
+Look for:
+1. Impossible chronology: e.g., an interview, document, or reaction dated BEFORE the event it discusses.
+2. Birth-year / age / elapsed-time math contradictions that the prose treats as normal fact.
+3. Time-of-day or sequence contradictions (e.g., narrator states one clock time, then immediately states a different time).
+4. Number, room-number, or statistic/figure contradictions across chapters.
 
-LOOK CAREFULLY FOR:
-1. Prop / object / setting detail drift: An object's material, color, size, or count changes silently between chapters (e.g., a metal box later described as wooden; a brass key later called silver; a room or landmark described differently).
-2. Date, birth-year, age, and elapsed-time math discrepancies: e.g., stated birth year vs stated age at a dated event, or "X years ago" vs "Y years ago" not adding up.
-3. Physical trait, name spelling, or character detail drift (eye color, hair, scar location, spelling of names/places).
-4. Inventory, staging, or nonfiction factual drift: Using an item left behind without retrieving it, or contradicting a number, date, quote, or term definition across chapters.
+DO NOT FLAG:
+- Changes that a character or narrator explicitly argues about or points out as impossible in dialogue/prose (e.g., "That's impossible", "She was not six in 1998. She was two.").
+- Macro supernatural/sci-fi premises.
 
-WHAT NOT TO FLAG:
-- Do NOT flag high-level macro plot arcs or supernatural/speculative premises (e.g., a presumed-dead character reappearing as a major plot reveal).
-- Do NOT flag a change that the prose EXPLICITLY remarks on as having changed (e.g., "was no longer scratched out", "his scar was gone", "had vanished").
-- Always respect any Author's Context & World Rules provided in the prompt.
+Be thorough—list EVERY concrete unacknowledged timeline/date/number discrepancy you find (up to 6).
+Cite exact [Cx.Py] paragraph IDs ("earlierParagraphId", "currentParagraphId") and short 2-8 word EXACT verbatim phrases ("earlierPhrase", "currentPhrase") from those paragraphs.`;
 
-SEVERITY & SELF-CRITIQUE:
-- Set "severity": "must-check" for concrete unacknowledged slips (material/color/name/math/fact drift), and "note" for borderline or possibly intentional detail shifts worth a quick author double-check.
-- Set "isNarratorAcknowledged": true ONLY if the prose explicitly remarks that the detail changed.
-- Set "confidence": "high" | "medium" | "low".
+const CONTINUITY_PHYSICAL_SYSTEM = `You are a specialist continuity copyeditor performing a focused PROPS, PHYSICAL DETAILS, SPATIAL & INVENTORY AUDIT (fiction or nonfiction, checking BOTH cross-chapter AND within-chapter).
+Every paragraph is tagged with [Cx.Py].
 
-GROUNDING RULE:
-- Cite the exact [Cx.Py] paragraph IDs ("earlierParagraphId", "currentParagraphId") where each detail appears, and copy a short 2-8 word EXACT verbatim phrase ("earlierPhrase", "currentPhrase") directly from those exact paragraphs.`;
+YOUR ONLY FOCUS: Track every physical object, material/color, fixed architectural feature, location, character trait, and item inventory across the manuscript.
+Look for:
+1. Prop / object material, color, or physical detail drift (e.g., an object described as metal later called wooden, or a watch face described as having moving hands later described as having no clock face).
+2. Spatial / location teleportation (a fixed feature like a door, room, or landmark established inside Location A silently treated as being inside a different Location B).
+3. Inventory & staging slips (an item put in a pocket or left behind suddenly appearing on a table; using a phone/device established as disconnected without explanation).
+4. Physical trait, name spelling, or nonfiction terminology/definition contradictions.
 
-const STORY_BIBLE_AND_PLOT_SYSTEM_BASE = `You are a meticulous developmental and copyeditor building a Reference Bible and Thread Map from a manuscript (fiction or nonfiction).
+DO NOT FLAG:
+- Macro plot twists (e.g., a presumed-dead character reappearing).
+- Changes that the narrator EXPLICITLY remarks on as having changed (e.g., "was no longer scratched out", "his scar was gone", "the attic floor was whole").
+
+Be thorough—list EVERY concrete unacknowledged physical/spatial/inventory discrepancy you find (up to 6).
+Cite exact [Cx.Py] paragraph IDs ("earlierParagraphId", "currentParagraphId") and short 2-8 word EXACT verbatim phrases ("earlierPhrase", "currentPhrase") from those paragraphs.`;
+
+const STORY_BIBLE_AND_PLOT_SYSTEM_BASE = `You are a meticulous developmental and copyeditor building a COMPREHENSIVE Reference Bible and Thread Map from a manuscript (fiction or nonfiction).
 Every full-text paragraph is tagged with [Cx.Py]. Unchanged chapters may appear as [CACHED SUMMARY] digests.
-1. "entities":
-   - "characters": notable characters (fiction) or key people/subjects (nonfiction).
-   - "locations": settings/places (fiction) or institutions/places/organizations (nonfiction).
-   - "items-lore": key props/objects/world-rules (fiction) or core concepts/terms/sources (nonfiction).
-2. "plotThreads": Map 5-10 major plot arcs, setups/Chekhov's guns, and subplots (fiction) OR recurring arguments, case studies, and thematic arcs (nonfiction) with accurate startChapter, endChapter, status ("open" | "active" | "resolved" | "setup"), and category.`;
+
+1. "entities" (BE THOROUGH — do NOT stop at 3 or 4 entries! Aim for 10-22 entries on a multi-chapter manuscript):
+   - "characters": Extract EVERY recurring or speaking character (fiction) or key person/subject/historical figure (nonfiction), including notable minor figures (e.g., clerks, lawyers, antagonists, specialists).
+   - "locations": Extract EVERY distinct named setting, building, town, or landmark (fiction) or city/institution/organization (nonfiction).
+   - "items-lore": Extract EVERY recurring prop, key artifact, document, or world-rule/event (fiction) or core concept, term, framework, or primary source (nonfiction).
+   - Include accurate chaptersPresent, concise traits, and grounded mentions.
+
+2. "plotThreads" (BE THOROUGH — map 6-12 concrete threads):
+   - Include ALL major active/resolved plot arcs (fiction) or core arguments/case studies (nonfiction).
+   - EXPLICITLY hunt for unresolved setups, dropped deadlines, unanswered warnings, and unpaid Chekhov's guns (category: "Chekhov's Guns" or "Unresolved Subplots") so the author never accidentally drops a thread!`;
 
 const PLOT_SYSTEM_BASE = `You are a developmental book editor mapping narrative arcs, setups/Chekhov's guns, and subplots (fiction) OR recurring themes, arguments, and case studies (nonfiction) across chapters.
 Return 5-10 concrete threads grounded in the manuscript with accurate startChapter, endChapter, status, and category.`;
@@ -823,7 +838,7 @@ export function buildWebChatPrompt(kind: AuditKind, book: BookProject): WebChatP
       )
       .join('\n');
     return {
-      prompt: `${CONTINUITY_SYSTEM_BASE}${cacheInstr}\n\nReturn ONLY valid JSON matching { conflicts, chapterSummaries }.\n\n---\nStory Bible Canon:\n${bibleSummary || '(None yet)'}\n\nManuscript:\n${ctx.serialized}`,
+      prompt: `${CONTINUITY_TIMELINE_SYSTEM}\n\n${CONTINUITY_PHYSICAL_SYSTEM}\n\nReturn ONLY valid JSON matching { conflicts }.\n\n---\nStory Bible Canon:\n${bibleSummary || '(None yet)'}\n\nManuscript:\n${ctx.serialized}`,
       contextStats: ctx
     };
   }
@@ -900,11 +915,92 @@ async function filterConflictsWithDecisionVerifier(
     }));
 }
 
+async function runParallelContinuityCritics(
+  config: AIConfig,
+  book: BookProject,
+  entitiesPool: StoryBibleEntity[],
+  options?: Pick<RunAIOptions, 'onProgress' | 'signal'>,
+  stageLabel = 'Continuity Critic'
+): Promise<{ conflicts: ContinuityConflict[]; contextStats: SmartContextResult }> {
+  const header = buildBookContextHeader(book);
+  const bibleSummary = entitiesPool
+    .slice(0, 40)
+    .map(
+      (e) =>
+        `- ${e.name} (${e.category}): ${e.traits.map((t) => `${t.label}=${t.value}`).join(', ') || e.role}`
+    )
+    .join('\n');
+
+  const contCtx = buildContinuityManuscriptContext(book);
+  const userPrompt = `${header}\n\nReference Bible Fact Ledger:\n${bibleSummary || '(None yet)'}\n\nManuscript (with [Cx.Py] Paragraph IDs):\n${contCtx.serialized}`;
+
+  // Run 2 focused specialist critics in parallel on the 500-RPD / 15-RPM tier (`fast` + `medium` thinking)
+  // so parallel checks never trip 5-RPM / 20-RPD free-tier caps:
+  // Pass A: Chronology, dates, ages, and numbers
+  // Pass B: Props, physical details, spatial continuity, and inventory/staging
+  const [timelineRes, physicalRes] = await Promise.all([
+    runAndParseJson<{ conflicts?: RawConflict[] }>(
+      config,
+      'fast',
+      CONTINUITY_TIMELINE_SYSTEM,
+      userPrompt,
+      {
+        jsonSchema: CONTINUITY_SCHEMA,
+        thinkingLevel: 'medium',
+        onProgress: (ev) =>
+          options?.onProgress?.({
+            ...ev,
+            note: ev.note ?? `${stageLabel} (Timeline & Physical Checks) · ${ev.model}`
+          }),
+        signal: options?.signal
+      }
+    ).catch((err) => {
+      if (options?.signal?.aborted) throw err;
+      console.warn('[Folio Continuity] Timeline pass failed:', err);
+      return { conflicts: [] as RawConflict[] };
+    }),
+    runAndParseJson<{ conflicts?: RawConflict[] }>(
+      config,
+      'fast',
+      CONTINUITY_PHYSICAL_SYSTEM,
+      userPrompt,
+      {
+        jsonSchema: CONTINUITY_SCHEMA,
+        thinkingLevel: 'medium',
+        signal: options?.signal
+      }
+    ).catch((err) => {
+      if (options?.signal?.aborted) throw err;
+      console.warn('[Folio Continuity] Physical pass failed:', err);
+      return { conflicts: [] as RawConflict[] };
+    })
+  ]);
+
+  const rawCombined = [...(timelineRes.conflicts ?? []), ...(physicalRes.conflicts ?? [])];
+  const groundedAll = mapRawConflicts(rawCombined, book, entitiesPool);
+
+  // Deduplicate overlapping findings from the two passes by fingerprint
+  const seenFp = new Set<string>();
+  const deduped: ContinuityConflict[] = [];
+  for (const c of groundedAll) {
+    const fp = c.fingerprint ?? `${c.earlierChapterNumber}:${c.earlierPhrase}->${c.chapterNumber}:${c.currentPhrase}`;
+    if (seenFp.has(fp)) continue;
+    seenFp.add(fp);
+    deduped.push(c);
+  }
+
+  const verified = await filterConflictsWithDecisionVerifier(config, book, deduped, options);
+  console.info(
+    `[Folio Continuity] raw=${rawCombined.length} (timeline=${timelineRes.conflicts?.length ?? 0}, physical=${physicalRes.conflicts?.length ?? 0}), grounded=${deduped.length}, verified=${verified.length}`
+  );
+  return { conflicts: verified, contextStats: contCtx.contextStats };
+}
+
 /**
- * Industry-standard 2-Stage Manuscript Scan (+ Calibrated Decision-2 Verification for Gemini):
+ * Industry-standard 2-Stage Manuscript Scan (+ Parallel Specialist Critics + Decision-2 Verification):
  * - Stage 1 (Fast, gemini-3.5-flash-lite, 500 RPD): Extracts Reference Bible + Plot/Theme Threads + Chapter Summaries & Metadata.
- * - Stage 2 (Focused Critic, gemini-4-hydrogen): Runs dedicated Cross-Chapter Continuity Verification against
- *   real [Cx.Py]-indexed prose + Stage-1 Fact Ledger + self-critique fields, then verifies with `gemini-decision-2`.
+ * - Stage 2 (Parallel Specialist Critics, gemini-4-hydrogen / 3.8-flash): Runs Timeline/Chronology Critic + Props/Spatial/Inventory
+ *   Critic concurrently against real [Cx.Py]-indexed prose, then ranks & verifies with `gemini-decision-2`.
  */
 export async function runFullManuscriptScan(
   config: AIConfig,
@@ -913,7 +1009,7 @@ export async function runFullManuscriptScan(
 ): Promise<FullManuscriptScanResult> {
   const header = buildBookContextHeader(book);
 
-  // Stage 1: Reference Bible + Plot/Theme Threads + Smart Chapter Summaries (fast model, uses Smart Cache)
+  // Stage 1: Reference Bible + Plot/Theme Threads + Smart Chapter Summaries (uses Smart Cache)
   const ctx = buildSmartManuscriptContext(book);
   const stage1Sys = `${STORY_BIBLE_AND_PLOT_SYSTEM_BASE}${buildSummaryCacheInstruction(ctx.fullTextChapters)}`;
 
@@ -928,7 +1024,7 @@ export async function runFullManuscriptScan(
     `${header}\n\n${ctx.serialized}`,
     {
       jsonSchema: STORY_BIBLE_AND_PLOT_SCHEMA,
-      thinkingLevel: 'low',
+      thinkingLevel: 'medium',
       onProgress: (ev) =>
         options?.onProgress?.({
           ...ev,
@@ -942,45 +1038,14 @@ export async function runFullManuscriptScan(
   const plotThreads = mapRawPlotThreads(stage1Parsed.plotThreads);
   const chapterSummaries = stage1Parsed.chapterSummaries ?? [];
 
-  // Stage 2: Dedicated Continuity Critic (reasoning model, real [Cx.Py]-indexed text)
+  // Stage 2: Parallel Specialist Continuity Critics (Timeline/Math + Props/Spatial/Inventory)
   const combinedEntities = [...entities, ...book.entities];
-  const bibleSummary = combinedEntities
-    .slice(0, 40)
-    .map(
-      (e) =>
-        `- ${e.name} (${e.category}): ${e.traits.map((t) => `${t.label}=${t.value}`).join(', ') || e.role}`
-    )
-    .join('\n');
-
-  const contCtx = buildContinuityManuscriptContext(book);
-  const stage2Parsed = await runAndParseJson<{
-    conflicts?: RawConflict[];
-  }>(
-    config,
-    'reasoning',
-    CONTINUITY_SYSTEM_BASE,
-    `${header}\n\nReference Bible Fact Ledger:\n${bibleSummary || '(None yet)'}\n\nManuscript (with [Cx.Py] Paragraph IDs):\n${contCtx.serialized}`,
-    {
-      jsonSchema: CONTINUITY_SCHEMA,
-      thinkingLevel: 'medium',
-      onProgress: (ev) =>
-        options?.onProgress?.({
-          ...ev,
-          note: ev.note ?? `Stage 2/2 (Continuity Critic) · ${ev.model}`
-        }),
-      signal: options?.signal
-    }
-  );
-
-  const groundedConflicts = mapRawConflicts(stage2Parsed.conflicts, book, combinedEntities);
-  const conflicts = await filterConflictsWithDecisionVerifier(
+  const { conflicts } = await runParallelContinuityCritics(
     config,
     book,
-    groundedConflicts,
-    options
-  );
-  console.info(
-    `[Folio Continuity] raw=${stage2Parsed.conflicts?.length ?? 0}, grounded=${groundedConflicts.length}, verified=${conflicts.length}`
+    combinedEntities,
+    options,
+    'Stage 2/2'
   );
 
   return {
@@ -1028,33 +1093,14 @@ export async function auditCrossChapterContinuity(
   chapterSummaries: IncomingChapterSummary[];
   contextStats: SmartContextResult;
 }> {
-  const contCtx = buildContinuityManuscriptContext(book);
-  const bibleSummary = book.entities
-    .slice(0, 40)
-    .map(
-      (e) =>
-        `- ${e.name} (${e.category}): ${e.traits.map((t) => `${t.label}=${t.value}`).join(', ') || e.role}`
-    )
-    .join('\n');
-
-  const output = await runAIText(
+  const { conflicts, contextStats } = await runParallelContinuityCritics(
     config,
-    'reasoning',
-    CONTINUITY_SYSTEM_BASE,
-    `${buildBookContextHeader(book)}\n\nReference Bible Fact Ledger:\n${bibleSummary || '(None yet)'}\n\nManuscript (with [Cx.Py] Paragraph IDs):\n${contCtx.serialized}`,
-    {
-      jsonSchema: CONTINUITY_SCHEMA,
-      thinkingLevel: 'medium',
-      onProgress: options?.onProgress,
-      signal: options?.signal
-    }
+    book,
+    book.entities,
+    options,
+    'Continuity Audit'
   );
-  const { conflicts: grounded, chapterSummaries } = parseContinuityOutput(output, book);
-  const conflicts = await filterConflictsWithDecisionVerifier(config, book, grounded, options);
-  console.info(
-    `[Folio Continuity] grounded=${grounded.length}, verified=${conflicts.length}`
-  );
-  return { conflicts, chapterSummaries, contextStats: contCtx.contextStats };
+  return { conflicts, chapterSummaries: [], contextStats };
 }
 
 export async function auditPlotThreadsAndTimeline(

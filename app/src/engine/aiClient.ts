@@ -105,20 +105,47 @@ function formatFriendlyError(providerLabel: string, err: unknown): Error {
   return new Error(msg.slice(0, 240));
 }
 
-// Quota-aware free-tier pools (matching Google AI Studio free-tier limits:
-// gemini-4-hydrogen & 3.8-flash: 20 RPD full reasoning; 3.5-flash-lite & 3.1-flash-lite: 500 RPD each)
+// Quota-aware free-tier pools (matching Google AI Studio free-tier limits):
+// - gemini-3.5-flash-lite & gemini-3.1-flash-lite: 15 RPM / 500 RPD each (1,000 RPD free!)
+// - gemini-4-hydrogen, 3.8-flash, 3.6-flash: 5 RPM / 20 RPD each (used sparingly as high-depth fallback)
 const GEMINI_FREE_FALLBACK_REASONING = [
+  'gemini-3.5-flash-lite',
+  'gemini-3.1-flash-lite',
   'gemini-4-hydrogen',
   'gemini-3.8-flash',
-  'gemini-3.5-flash-lite',
-  'gemini-3.1-flash-lite'
+  'gemini-3.6-flash'
 ];
 
 const GEMINI_FREE_FALLBACK_FAST = [
   'gemini-3.5-flash-lite',
   'gemini-3.1-flash-lite',
+  'gemini-3.8-flash',
   'gemini-4-hydrogen'
 ];
+
+// In-memory cooldown tracker so we never hammer a model that just returned 429 or 503
+const modelCooldownUntil = new Map<string, number>();
+
+function isModelCoolingDown(model: string): boolean {
+  const until = modelCooldownUntil.get(model);
+  if (!until) return false;
+  if (Date.now() >= until) {
+    modelCooldownUntil.delete(model);
+    return false;
+  }
+  return true;
+}
+
+function markModelCooldown(model: string, msg: string): void {
+  const lower = msg.toLowerCase();
+  if (lower.includes('429') || lower.includes('quota') || lower.includes('rate limit')) {
+    // Daily or per-minute quota hit -> cool down for 3 minutes
+    modelCooldownUntil.set(model, Date.now() + 180_000);
+  } else if (lower.includes('503') || lower.includes('high demand') || lower.includes('unavailable')) {
+    // Temporary high-demand spike -> cool down for 45 seconds
+    modelCooldownUntil.set(model, Date.now() + 45_000);
+  }
+}
 
 async function streamGeminiInteraction(
   ai: GoogleGenAI,
@@ -187,8 +214,7 @@ async function streamGeminiInteraction(
         if (stepType === 'thought') {
           options?.onProgress?.({ stage: 'thinking', model });
         } else if (stepType === 'model_output') {
-          collected = '';
-          options?.onProgress?.({ stage: 'streaming', model, charsReceived: 0 });
+          options?.onProgress?.({ stage: 'streaming', model, charsReceived: collected.length });
         }
       } else if (event.event_type === 'step.delta') {
         const delta = (event as { delta?: { type?: string; text?: string } }).delta;
@@ -207,10 +233,24 @@ async function streamGeminiInteraction(
           options?.onProgress?.({ stage: 'thinking', model });
         }
       } else if (event.event_type === 'interaction.completed') {
-        const outputText = (event as { interaction?: { output_text?: string } }).interaction
-          ?.output_text;
-        if (outputText && outputText.trim().length > 0) {
-          collected = outputText;
+        const interaction = (
+          event as {
+            interaction?: {
+              output_text?: string;
+              steps?: Array<{ type?: string; content?: Array<{ type?: string; text?: string }> }>;
+            };
+          }
+        ).interaction;
+        if (interaction?.output_text && interaction.output_text.trim().length > 0) {
+          collected = interaction.output_text;
+        } else if (!collected.trim() && Array.isArray(interaction?.steps)) {
+          const fallbackText = interaction.steps
+            .filter((s) => s.type === 'model_output')
+            .flatMap((s) => s.content ?? [])
+            .filter((c) => c.type === 'text' && typeof c.text === 'string')
+            .map((c) => c.text!)
+            .join('');
+          if (fallbackText.trim()) collected = fallbackText;
         }
       }
     }
@@ -235,7 +275,10 @@ async function callGeminiWithFallback(
   const ai = new GoogleGenAI({ apiKey });
   const fallbackPool =
     tier === 'fast' ? GEMINI_FREE_FALLBACK_FAST : GEMINI_FREE_FALLBACK_REASONING;
-  const candidateModels = Array.from(new Set([preferredModel, ...fallbackPool].filter(Boolean)));
+  const allCandidates = Array.from(new Set([preferredModel, ...fallbackPool].filter(Boolean)));
+  // Prioritize models NOT currently on 429/503 cooldown so parallel passes don't hammer overloaded models
+  const freshCandidates = allCandidates.filter((m) => !isModelCoolingDown(m));
+  const candidateModels = freshCandidates.length > 0 ? freshCandidates : allCandidates;
   const thinkingLevel = options?.thinkingLevel ?? (tier === 'fast' ? 'low' : 'medium');
 
   let lastErr: unknown = null;
@@ -267,13 +310,15 @@ async function callGeminiWithFallback(
         throw formatFriendlyError('Google Gemini', err);
       }
 
+      markModelCooldown(model, msg);
+
       const nextModel = candidateModels[i + 1];
       if (nextModel) {
         console.warn(`[Folio AI] ${model} failed (${msg}), falling back to ${nextModel}`);
         options?.onProgress?.({
           stage: 'fallback',
           model: nextModel,
-          note: `${model} busy/unavailable — switching to ${nextModel}…`
+          note: `${model} busy/quota-limited — switching to ${nextModel}…`
         });
       }
     }

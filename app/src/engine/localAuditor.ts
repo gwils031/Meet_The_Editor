@@ -231,6 +231,28 @@ export function auditChapterMechanics(
     });
   }
 
+  // 3b. Missing space after sentence-ending period (e.g., "keep.Do", "REVISIONS.SUBJECT")
+  const missingSpaceRe = /\b([A-Za-z]{3,})\.([A-Z][A-Za-z]{1,})\b/g;
+  const ignoreDomainExts = new Set(['com', 'org', 'net', 'edu', 'gov', 'io', 'co', 'uk']);
+  for (const match of chapterText.matchAll(missingSpaceRe)) {
+    const left = match[1];
+    const right = match[2];
+    if (ignoreDomainExts.has(right.toLowerCase())) continue;
+    const full = match[0];
+    const fixed = `${left}. ${right}`;
+    pushAlert({
+      id: `mech-space-${chapter.id}-${full}`,
+      chapterId: chapter.id,
+      category: 'Punctuation Alert',
+      title: `Missing space: '${full}'`,
+      description: `Two sentences appear joined without a space after the period.`,
+      matchText: full,
+      replacement: fixed,
+      fixLabel: `Change to '${fixed}'`,
+      status: 'open'
+    });
+  }
+
   // 4. Unclosed dialogue quotes per paragraph
   chapter.paragraphs.forEach((para, idx) => {
     const straightCount = (para.match(/"/g) ?? []).length;

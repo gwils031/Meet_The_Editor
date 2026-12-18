@@ -118,11 +118,11 @@ const GEMINI_FREE_FALLBACK_REASONING = [
 
 const GEMINI_FREE_FALLBACK_FAST = [
   'gemini-3.5-flash-lite',
+  'gemini-3.1-flash-lite',
   'gemini-3.8-flash',
   'gemini-3.6-flash',
   'gemini-3-flash',
-  'gemini-4-hydrogen',
-  'gemini-3.1-flash-lite'
+  'gemini-4-hydrogen'
 ];
 
 // In-memory cooldown tracker so we never hammer a model that just returned 429 or 503
@@ -191,7 +191,11 @@ async function streamGeminiInteraction(
       },
       response_format: responseFormat
     },
-    options?.signal ? { signal: options.signal } : undefined
+    {
+      retries: { strategy: 'none' },
+      maxRetries: 0,
+      ...(options?.signal ? { signal: options.signal } : {})
+    }
   );
 
   const timeoutPromise = new Promise<never>((_, reject) => {

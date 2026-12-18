@@ -1,6 +1,6 @@
 export type AppScreen = 'bookshelf' | 'workspace';
 
-export type EditorMode = 'write' | 'continuity' | 'plot' | 'mechanics' | 'polish' | 'review';
+export type EditorMode = 'write' | 'review' | 'grammar';
 
 export type LeftSection =
   | { type: 'chapter'; chapterId: string }

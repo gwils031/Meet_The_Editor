@@ -8,7 +8,7 @@ import type {
 } from '../types';
 
 interface AnnotatedLensViewProps {
-  lens: 'continuity' | 'mechanics' | 'polish';
+  lens: 'continuity' | 'grammar';
   chapter: Chapter;
   conflicts: ContinuityConflict[];
   mechanicsAlerts: MechanicsAlert[];
@@ -93,6 +93,7 @@ export function AnnotatedLensView({
 }: AnnotatedLensViewProps) {
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [popover, setPopover] = useState<AnchorPopoverState | null>(null);
+  const [grammarFilter, setGrammarFilter] = useState<'all' | 'grammar' | 'style'>('all');
   const [expandedAlternativesId, setExpandedAlternativesId] = useState<string | null>(null);
   const [editingParaIndex, setEditingParaIndex] = useState<number | null>(null);
   const [editingDraft, setEditingDraft] = useState('');
@@ -135,19 +136,16 @@ export function AnnotatedLensView({
   );
   const openPolish = polishNotes.filter((p) => p.chapterId === chapter.id && p.status === 'open');
 
+  const showMechanics = lens === 'grammar' && (grammarFilter === 'all' || grammarFilter === 'grammar');
+  const showPolish = lens === 'grammar' && (grammarFilter === 'all' || grammarFilter === 'style');
+
   const activeCount =
     lens === 'continuity'
       ? openConflicts.length
-      : lens === 'mechanics'
-        ? openMechanics.length
-        : openPolish.length;
+      : (showMechanics ? openMechanics.length : 0) + (showPolish ? openPolish.length : 0);
 
   const rightSidebarBg =
-    lens === 'mechanics'
-      ? 'bg-[var(--slate-sidebar)]'
-      : lens === 'polish'
-        ? 'bg-[var(--ochre-sidebar)]'
-        : 'bg-[var(--bg-sidebar)]/65';
+    lens === 'grammar' ? 'bg-[var(--slate-sidebar)]' : 'bg-[var(--bg-sidebar)]/65';
 
   const openAnchoredPopover = (
     el: HTMLElement,
@@ -203,24 +201,27 @@ export function AnnotatedLensView({
           kind: 'continuity'
         });
       }
-    } else if (lens === 'mechanics') {
-      for (const m of openMechanics) {
-        candidates.push({
-          id: m.id,
-          phrase: m.matchText,
-          className: 'underline-mechanics',
-          kind: 'mechanics'
-        });
-      }
-    } else if (lens === 'polish') {
-      for (const p of openPolish) {
-        if (p.paragraphIndex === pIndex && p.matchText.length < 48) {
+    } else if (lens === 'grammar') {
+      if (showMechanics) {
+        for (const m of openMechanics) {
           candidates.push({
-            id: p.id,
-            phrase: p.matchText,
-            className: 'underline-polish',
-            kind: 'polish'
+            id: m.id,
+            phrase: m.matchText,
+            className: 'underline-mechanics',
+            kind: 'mechanics'
           });
+        }
+      }
+      if (showPolish) {
+        for (const p of openPolish) {
+          if (p.paragraphIndex === pIndex && p.matchText.length < 48) {
+            candidates.push({
+              id: p.id,
+              phrase: p.matchText,
+              className: 'underline-polish',
+              kind: 'polish'
+            });
+          }
         }
       }
     }
@@ -308,7 +309,8 @@ export function AnnotatedLensView({
           <header className="mb-9">
             <div className="flex items-center justify-between gap-4 text-[11px] uppercase tracking-[0.14em] text-[var(--ink-muted)] mb-2.5">
               <span>
-                Chapter {chapter.number} · {chapter.wordCount.toLocaleString()} words · {lens}
+                Chapter {chapter.number} · {chapter.wordCount.toLocaleString()} words ·{' '}
+                {lens === 'continuity' ? 'Continuity' : 'Grammar Check'}
               </span>
               <span className="normal-case tracking-normal hidden sm:inline">
                 Double-click any paragraph to edit
@@ -323,7 +325,7 @@ export function AnnotatedLensView({
           <div className="space-y-6 font-serif-book text-[19px] leading-[1.85] text-[var(--ink-primary)]">
             {chapter.paragraphs.map((paragraph, pIdx) => {
               const hasBracket =
-                lens === 'polish' &&
+                showPolish &&
                 openPolish.some((p) => p.isBracketed && p.paragraphIndex === pIdx);
               const isEditingThis = editingParaIndex === pIdx;
 
@@ -610,14 +612,10 @@ export function AnnotatedLensView({
         >
           <div className="h-10 px-4 border-b border-[var(--border-hairline)] flex items-center justify-between shrink-0">
             <span className="text-[10px] font-semibold uppercase tracking-[0.14em] text-[var(--ink-secondary)]">
-              {lens === 'continuity'
-                ? 'Continuity'
-                : lens === 'mechanics'
-                  ? 'Mechanics'
-                  : 'Prose Polish'}
+              {lens === 'continuity' ? 'Continuity' : 'Grammar Check'}
             </span>
             <div className="flex items-center gap-2.5">
-              {lens === 'polish' ? (
+              {lens === 'grammar' ? (
                 <button
                   type="button"
                   disabled={isAuditingPolish}
@@ -633,6 +631,37 @@ export function AnnotatedLensView({
             </div>
           </div>
 
+          {lens === 'grammar' ? (
+            <div className="px-4 border-b border-[var(--border-hairline)] flex items-center gap-4 text-[11px] shrink-0">
+              {(
+                [
+                  { id: 'all', label: `All (${openMechanics.length + openPolish.length})` },
+                  { id: 'grammar', label: `Grammar (${openMechanics.length})` },
+                  { id: 'style', label: `Style (${openPolish.length})` }
+                ] as const
+              ).map((tab) => {
+                const active = grammarFilter === tab.id;
+                return (
+                  <button
+                    key={tab.id}
+                    type="button"
+                    onClick={() => {
+                      setGrammarFilter(tab.id);
+                      setPopover(null);
+                    }}
+                    className={`py-2 -mb-px border-b-2 transition-colors cursor-pointer ${
+                      active
+                        ? 'border-[var(--ink-primary)] text-[var(--ink-primary)] font-medium'
+                        : 'border-transparent text-[var(--ink-muted)] hover:text-[var(--ink-primary)]'
+                    }`}
+                  >
+                    {tab.label}
+                  </button>
+                );
+              })}
+            </div>
+          ) : null}
+
           <div className="flex-1 overflow-y-auto divide-y divide-[var(--border-hairline)]">
             {activeCount === 0 ? (
               <div className="px-5 py-12 text-center">
@@ -641,7 +670,7 @@ export function AnnotatedLensView({
                   Chapter {chapter.number} is clear
                 </p>
                 <p className="text-xs text-[var(--ink-muted)] mt-1">
-                  No remaining {lens} notes.
+                  No remaining {lens === 'continuity' ? 'continuity' : 'grammar or style'} notes.
                 </p>
               </div>
             ) : null}
@@ -717,7 +746,7 @@ export function AnnotatedLensView({
                 ))
               : null}
 
-            {lens === 'mechanics'
+            {showMechanics
               ? openMechanics.map((m) => (
                   <div
                     key={m.id}
@@ -759,7 +788,7 @@ export function AnnotatedLensView({
                 ))
               : null}
 
-            {lens === 'polish'
+            {showPolish
               ? openPolish.map((p) => (
                   <div
                     key={p.id}

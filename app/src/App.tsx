@@ -27,7 +27,6 @@ import { ContinuityResolverView } from './components/ContinuityResolverView';
 import { EditorialReviewView } from './components/EditorialReviewView';
 import { ExportModal } from './components/ExportModal';
 import { OnboardingFlow } from './components/OnboardingFlow';
-import { PlotBoardView } from './components/PlotBoardView';
 import { SettingsView } from './components/SettingsView';
 import { StoryBibleView } from './components/StoryBibleView';
 import { WebChatBridgeModal } from './components/WebChatBridgeModal';
@@ -82,7 +81,6 @@ import type {
   EditorMode,
   LeftSection,
   MechanicsAlert,
-  PlotThread,
   PolishNote,
   StoryBibleEntity
 } from './types';
@@ -127,6 +125,7 @@ export default function App() {
   const [screen, setScreen] = useState<AppScreen>('bookshelf');
   const [activeBookId, setActiveBookId] = useState<string>(() => loadBooks()[0]?.id ?? 'glass-harbor');
   const [mode, setMode] = useState<EditorMode>('write');
+  const [reviewSubTab, setReviewSubTab] = useState<'letter' | 'continuity'>('letter');
   const [leftSection, setLeftSection] = useState<LeftSection>({
     type: 'chapter',
     chapterId: 'ch-9'
@@ -161,7 +160,7 @@ export default function App() {
     void saveBooksAsync(books);
   }, [books]);
 
-  // Writer keyboard shortcuts: Ctrl+1..5 to switch modes/lenses, Ctrl+\ for Focus Mode
+  // Writer keyboard shortcuts: Ctrl+1..3 to switch modes, Ctrl+\ for Focus Mode
   useEffect(() => {
     if (screen !== 'workspace') return;
     const onKeyDown = (e: KeyboardEvent) => {
@@ -175,23 +174,11 @@ export default function App() {
         setResolvingConflictId(null);
       } else if (e.key === '2') {
         e.preventDefault();
-        setMode('continuity');
+        setMode('review');
         setResolvingConflictId(null);
       } else if (e.key === '3') {
         e.preventDefault();
-        setMode('plot');
-        setResolvingConflictId(null);
-      } else if (e.key === '4') {
-        e.preventDefault();
-        setMode('mechanics');
-        setResolvingConflictId(null);
-      } else if (e.key === '5') {
-        e.preventDefault();
-        setMode('polish');
-        setResolvingConflictId(null);
-      } else if (e.key === '6') {
-        e.preventDefault();
-        setMode('review');
+        setMode('grammar');
         setResolvingConflictId(null);
       }
     };
@@ -452,8 +439,7 @@ export default function App() {
     setActiveChapterId(found.id);
     setLeftSection({ type: 'chapter', chapterId: found.id });
     setResolvingConflictId(null);
-    if (mode === 'plot') setMode('continuity');
-    else if (mode === 'review') setMode('write');
+    if (mode === 'review' && reviewSubTab === 'letter') setMode('write');
   };
 
   const handleJumpToChapterNumber = (chapterNumber: number) => {
@@ -658,21 +644,6 @@ export default function App() {
       entities: book.entities.filter((e) => e.id !== entityId)
     }));
     showToast('Entry removed from Story Bible');
-  };
-
-  const handleUpdateThread = (updated: PlotThread) => {
-    updateActiveBook((book) => ({
-      ...book,
-      plotThreads: book.plotThreads.map((t) => (t.id === updated.id ? updated : t))
-    }));
-  };
-
-  const handleDeleteThread = (threadId: string) => {
-    updateActiveBook((book) => ({
-      ...book,
-      plotThreads: book.plotThreads.filter((t) => t.id !== threadId)
-    }));
-    showToast('Plot thread deleted');
   };
 
   const handleResolveConflict = (
@@ -974,45 +945,6 @@ export default function App() {
     showToast(`Added "${name}" to Story Bible & Dictionary`);
   };
 
-  const handleToggleThreadResolved = (threadId: string) => {
-    updateActiveBook((book) => ({
-      ...book,
-      plotThreads: book.plotThreads.map((t) =>
-        t.id === threadId
-          ? {
-              ...t,
-              status: t.status === 'resolved' ? 'open' : 'resolved',
-              statusText:
-                t.status === 'resolved'
-                  ? `Open · Setup Ch. ${t.startChapter}`
-                  : `Resolved · Ch. ${t.startChapter} → Ch. ${t.endChapter}`
-            }
-          : t
-      )
-    }));
-  };
-
-  const handleAddThread = () => {
-    updateActiveBook((book) => ({
-      ...book,
-      plotThreads: [
-        ...book.plotThreads,
-        {
-          id: `thread-${Date.now()}`,
-          title: 'Elian Vance’s Brass Key',
-          status: 'open',
-          statusText: 'Open · Setup Ch. 1, Last mentioned Ch. 2',
-          tone: 'amber',
-          startChapter: 1,
-          endChapter: 6,
-          category: "Chekhov's Guns",
-          notes: 'Left beside Mara’s teacup; unlocks the harbormaster’s cabinet.'
-        }
-      ]
-    }));
-    showToast('Added plot thread');
-  };
-
   const handleUpdateSettings = (next: BookSettings) => {
     updateActiveBook((book) => ({ ...book, settings: next }));
   };
@@ -1097,7 +1029,7 @@ export default function App() {
       });
       const savingsNote =
         contextStats.savingsPercent > 0 ? ` · saved ${contextStats.savingsPercent}% tokens` : '';
-      const msg = `Scan complete — ${extracted.length} Story Bible entries, ${plotThreads.length} plot threads, ${found.length} continuity checks${savingsNote}`;
+      const msg = `Scan complete — ${extracted.length} Story Bible entries, ${found.length} continuity checks${savingsNote}`;
       setAiBanner({ tone: 'success', message: msg });
       showToast(msg);
     } catch (err) {
@@ -1348,17 +1280,20 @@ export default function App() {
   }
 
   const getChapterBadgeCount = (chId: string): number => {
-    if (mode === 'continuity') {
+    if (mode === 'review' && reviewSubTab === 'continuity') {
       return activeBook.conflicts.filter((c) => c.chapterId === chId && c.status === 'open').length;
     }
-    if (mode === 'mechanics') {
-      return (liveMechanicsByChapter.get(chId) ?? []).length;
-    }
-    if (mode === 'polish') {
-      return (livePolishByChapter.get(chId) ?? []).length;
+    if (mode === 'grammar') {
+      return (
+        (liveMechanicsByChapter.get(chId) ?? []).length +
+        (livePolishByChapter.get(chId) ?? []).length
+      );
     }
     return 0;
   };
+
+  const totalOpenConflicts = activeBook.conflicts.filter((c) => c.status === 'open').length;
+  const showChapterBadges = mode === 'grammar' || (mode === 'review' && reviewSubTab === 'continuity');
 
   const resolvingConflict = activeBook.conflicts.find((c) => c.id === resolvingConflictId) ?? null;
   const resolvingEntity = resolvingConflict
@@ -1399,11 +1334,8 @@ export default function App() {
           {(
             [
               { id: 'write', label: 'Write', dot: null },
-              { id: 'continuity', label: 'Continuity', dot: 'bg-[var(--amber-accent)]' },
-              { id: 'plot', label: 'Plot', dot: 'bg-[var(--amber-accent)]' },
-              { id: 'mechanics', label: 'Mechanics', dot: 'bg-[var(--slate-accent)]' },
-              { id: 'polish', label: 'Polish', dot: 'bg-[var(--ochre-accent)]' },
-              { id: 'review', label: 'Review', dot: 'bg-[var(--sage-accent)]' }
+              { id: 'review', label: 'Review', dot: 'bg-[var(--amber-accent)]' },
+              { id: 'grammar', label: 'Grammar Check', dot: 'bg-[var(--slate-accent)]' }
             ] as const
           ).map((item) => {
             const isActive = mode === item.id;
@@ -1433,7 +1365,7 @@ export default function App() {
             type="button"
             disabled={aiBusy !== null}
             onClick={() => void handleFullManuscriptScanAI()}
-            title="Scan manuscript for Story Bible, Plot Threads, and Continuity in one pass"
+            title="Scan manuscript for Story Bible and Continuity checks"
             className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md text-xs font-medium text-[var(--amber-ink)] bg-[var(--amber-tint)]/80 hover:bg-[var(--amber-tint)] border border-[var(--amber-border)] transition-colors disabled:opacity-50 cursor-pointer"
           >
             <RefreshCw className={`w-3.5 h-3.5 ${aiBusy === 'full' ? 'animate-spin' : ''}`} />
@@ -1605,7 +1537,7 @@ export default function App() {
                           onClick={() => {
                             setActiveChapterId(ch.id);
                             setLeftSection({ type: 'chapter', chapterId: ch.id });
-                            if (mode === 'plot' || mode === 'review') setMode('write');
+                            if (mode === 'review' && reviewSubTab === 'letter') setMode('write');
                           }}
                           className="flex-1 text-left truncate cursor-pointer"
                         >
@@ -1653,7 +1585,7 @@ export default function App() {
                           ) : null}
                         </div>
 
-                        {mode !== 'write' ? (
+                        {showChapterBadges ? (
                           <span className="group-hover:hidden shrink-0">
                             {badgeCount > 0 ? (
                               <span className="font-mono-meta text-[11px] text-[var(--ink-muted)]">
@@ -1792,25 +1724,64 @@ export default function App() {
             onOpenAISetup={() => setShowAISetupModal(true)}
             onClearAICache={handleClearAICache}
           />
-        ) : mode === 'plot' ? (
-          <PlotBoardView
-            chapters={activeBook.chapters}
-            threads={activeBook.plotThreads}
-            onJumpToChapterNumber={handleJumpToChapterNumber}
-            onToggleThreadResolved={handleToggleThreadResolved}
-            onUpdateThread={handleUpdateThread}
-            onDeleteThread={handleDeleteThread}
-            onAddThread={handleAddThread}
-          />
         ) : mode === 'review' ? (
-          <EditorialReviewView
-            book={activeBook}
-            isRunning={aiBusy === 'review'}
-            onRunReview={() => void handleRunEditorialReviewAI()}
-            onJumpToChapterNumber={handleJumpToChapterNumber}
-            onToggleFindingAddressed={handleToggleReviewFindingAddressed}
-            onTogglePriorityAddressed={handleToggleReviewPriorityAddressed}
-          />
+          <div className="flex-1 flex flex-col min-h-0 overflow-hidden">
+            <div className="h-10 px-6 border-b border-[var(--border-hairline)] bg-[var(--bg-canvas)] flex items-center gap-6 text-xs shrink-0">
+              <button
+                type="button"
+                onClick={() => setReviewSubTab('letter')}
+                className={`h-full -mb-px border-b-2 transition-colors cursor-pointer ${
+                  reviewSubTab === 'letter'
+                    ? 'border-[var(--ink-primary)] text-[var(--ink-primary)] font-medium'
+                    : 'border-transparent text-[var(--ink-muted)] hover:text-[var(--ink-primary)]'
+                }`}
+              >
+                Editorial Letter
+              </button>
+              <button
+                type="button"
+                onClick={() => setReviewSubTab('continuity')}
+                className={`h-full -mb-px border-b-2 transition-colors cursor-pointer ${
+                  reviewSubTab === 'continuity'
+                    ? 'border-[var(--ink-primary)] text-[var(--ink-primary)] font-medium'
+                    : 'border-transparent text-[var(--ink-muted)] hover:text-[var(--ink-primary)]'
+                }`}
+              >
+                {totalOpenConflicts > 0 ? `Continuity (${totalOpenConflicts})` : 'Continuity'}
+              </button>
+            </div>
+
+            {reviewSubTab === 'letter' ? (
+              <EditorialReviewView
+                book={activeBook}
+                isRunning={aiBusy === 'review'}
+                onRunReview={() => void handleRunEditorialReviewAI()}
+                onJumpToChapterNumber={handleJumpToChapterNumber}
+                onToggleFindingAddressed={handleToggleReviewFindingAddressed}
+                onTogglePriorityAddressed={handleToggleReviewPriorityAddressed}
+              />
+            ) : (
+              <AnnotatedLensView
+                lens="continuity"
+                chapter={activeChapter}
+                conflicts={activeBook.conflicts}
+                mechanicsAlerts={activeMechanicsAlerts}
+                polishNotes={activePolishNotes}
+                isFocusMode={isFocusMode}
+                isAuditingPolish={aiBusy === 'polish'}
+                onRunPolishAudit={() => void handleRunPolishAuditAI()}
+                onOpenConflictResolver={(id) => setResolvingConflictId(id)}
+                onQuickDismissConflict={(id) => handleResolveConflict(id, 'dismiss')}
+                onJumpToChapter={handleJumpToChapter}
+                onApplyMechanicsFix={handleApplyMechanicsFix}
+                onDismissMechanics={handleDismissMechanics}
+                onAddWordToDictionary={handleAddWordToDictionary}
+                onActionPolish={handleActionPolish}
+                onUpdateParagraph={handleUpdateSingleParagraph}
+                onStartReadAloud={() => startSpeech()}
+              />
+            )}
+          </div>
         ) : mode === 'write' ? (
           <WriteView
             chapter={activeChapter}

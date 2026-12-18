@@ -552,7 +552,9 @@ export async function runEditorialReviewAI(
     strengths,
     sections,
     chapterNotes: chapterNotes.length > 0 ? chapterNotes : undefined,
-    priorities: (parsed.priorities ?? []).map((p) => p.trim()).filter(Boolean),
+    priorities: (parsed.priorities ?? [])
+      .map((p) => p.replace(/^\s*\d+[.)]\s+/, '').trim())
+      .filter(Boolean),
     addressedPriorities: []
   };
 }

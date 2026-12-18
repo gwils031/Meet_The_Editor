@@ -95,8 +95,9 @@ function buildEditorialLetterMarkdown(book: BookProject, review: EditorialReview
     lines.push('## Revision Priorities', '');
     const addressedSet = new Set(review.addressedPriorities ?? []);
     review.priorities.forEach((p, idx) => {
+      const clean = p.replace(/^\s*\d+[.)]\s+/, '').trim();
       const check = addressedSet.has(idx) ? 'x' : ' ';
-      lines.push(`${idx + 1}. [${check}] ${p}`);
+      lines.push(`${idx + 1}. [${check}] ${clean}`);
     });
     lines.push('');
   }
@@ -499,7 +500,7 @@ export function EditorialReviewView({
                             : 'text-[var(--ink-primary)]'
                         }
                       >
-                        {priority}
+                        {priority.replace(/^\s*\d+[.)]\s+/, '').trim()}
                       </span>
                     </button>
                   </li>

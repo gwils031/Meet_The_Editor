@@ -140,3 +140,148 @@ export function buildModifiedObjectIndex(book: BookProject, maxNouns = 35): stri
     ? lines.join('\n')
     : '(No recurring modified-object descriptor variations detected)';
 }
+
+// ---------------------------------------------------------------------------
+// Recurring Prop & Handling Ledger
+// ---------------------------------------------------------------------------
+
+const DETERMINERS = new Set([
+  'the', 'a', 'an', 'his', 'her', 'their', 'its', 'my', 'your', 'our', 'this', 'that'
+]);
+
+// Verbs that move, transfer, or use a portable object (inventory/staging events)
+const HANDLING_VERBS = new Set([
+  'took', 'take', 'takes', 'taking', 'gave', 'give', 'gives', 'handed', 'hands', 'held', 'holds',
+  'holding', 'carried', 'carries', 'carrying', 'pocketed', 'put', 'puts', 'placed', 'places',
+  'set', 'sets', 'dropped', 'drops', 'opened', 'opens', 'unlocked', 'unlocks', 'unfolded',
+  'slipped', 'tucked', 'returned', 'found', 'finds', 'lost', 'left', 'packed', 'grabbed',
+  'lifted', 'pulled', 'pressed', 'buried', 'hid', 'hidden', 'kept', 'keeps', 'lit', 'closed',
+  'clutched', 'raised', 'removed', 'retrieved', 'stole', 'brought', 'brings', 'passed', 'turned'
+]);
+
+const NON_NOUN_TOKENS = new Set([
+  ...SKIP_NOUNS,
+  'she', 'he', 'they', 'him', 'them', 'her', 'his', 'its', 'not', 'but', 'for', 'all', 'who',
+  'what', 'which', 'whose', 'too', 'also', 'again', 'back', 'down', 'away', 'out', 'off', 'around',
+  'inside', 'outside', 'behind', 'beside', 'across', 'along', 'upon', 'toward', 'until', 'because',
+  'though', 'although', 'never', 'always', 'once', 'already', 'almost', 'enough', 'each', 'every',
+  'both', 'either', 'neither', 'any', 'kind', 'sort', 'lot', 'bit', 'piece', 'edge', 'top', 'bottom',
+  'front', 'middle', 'center', 'centre', 'corner', 'air', 'light', 'dark', 'silence', 'sound',
+  'breath', 'mouth', 'arm', 'arms', 'shoulder', 'shoulders', 'finger', 'fingers', 'hair', 'chest',
+  'body', 'legs', 'leg', 'mind', 'heart', 'truth', 'answer', 'question', 'reason', 'idea', 'name',
+  'others', 'rest', 'answer', 'world', 'family', 'mother', 'father', 'brother', 'sister'
+]);
+
+interface PropEvent {
+  chapter: number;
+  coord: string;
+  phrase: string;
+  verb?: string;
+  snippet: string;
+}
+
+function tokenize(para: string): string[] {
+  return para
+    .toLowerCase()
+    .replace(/[’']/g, "'")
+    .split(/[^a-z0-9']+/)
+    .filter(Boolean);
+}
+
+function isNounCandidate(tok: string | undefined): tok is string {
+  if (!tok || tok.length < 3 || !/^[a-z]+$/.test(tok)) return false;
+  if (NON_NOUN_TOKENS.has(tok) || DESCRIPTOR_WORDS.has(tok) || DETERMINERS.has(tok)) return false;
+  if (/(?:ing|ly)$/.test(tok)) return false;
+  return true;
+}
+
+function snippetAround(para: string, phrase: string, maxLen = 120): string {
+  const sentences = para.split(/(?<=[.!?…])\s+/);
+  const firstWord = phrase.split(' ').pop() ?? phrase;
+  const hit = sentences.find((s) => s.toLowerCase().includes(firstWord)) ?? para;
+  return compactSentence(hit, maxLen);
+}
+
+/**
+ * Deterministic local pre-scanner (<5ms, zero tokens):
+ * Finds portable props that recur across 2+ chapters (e.g., "the brass key", "a red lantern",
+ * "the photograph") and logs every handling event (took / gave / put / pocketed / unlocked…)
+ * with its [Cx.Py] coordinate. Used for:
+ *  - Reference Bible recall (so Items & Lore never stops at 3 entries)
+ *  - Inventory continuity (an item left in place A that reappears in container B without a transfer)
+ */
+export function buildRecurringPropIndex(book: BookProject, maxProps = 40): string {
+  const byNoun = new Map<string, PropEvent[]>();
+
+  const record = (noun: string, ev: PropEvent) => {
+    const list = byNoun.get(noun) ?? [];
+    if (!list.some((e) => e.coord === ev.coord && e.verb === ev.verb)) {
+      list.push(ev);
+      byNoun.set(noun, list);
+    }
+  };
+
+  for (const ch of book.chapters) {
+    for (let pIdx = 0; pIdx < ch.paragraphs.length; pIdx++) {
+      const para = ch.paragraphs[pIdx];
+      const toks = tokenize(para);
+      const coord = `[C${ch.number}.P${pIdx}]`;
+
+      for (let i = 0; i < toks.length; i++) {
+        if (!DETERMINERS.has(toks[i])) continue;
+        // Collect up to 3 descriptors, then the head noun
+        let j = i + 1;
+        const descs: string[] = [];
+        while (j < toks.length && descs.length < 3 && DESCRIPTOR_WORDS.has(toks[j])) {
+          descs.push(toks[j]);
+          j++;
+        }
+        const noun = toks[j];
+        if (!isNounCandidate(noun)) continue;
+
+        const prev = toks[i - 1];
+        const verb = prev && HANDLING_VERBS.has(prev) ? prev : undefined;
+        // Only keep described props ("the brass key") or handled objects ("took the photograph")
+        if (descs.length === 0 && !verb) continue;
+
+        const phrase = [...descs, noun].join(' ');
+        record(noun, {
+          chapter: ch.number,
+          coord,
+          phrase,
+          verb,
+          snippet: verb ? snippetAround(para, phrase) : ''
+        });
+      }
+    }
+  }
+
+  const ranked = Array.from(byNoun.entries())
+    .map(([noun, events]) => ({
+      noun,
+      events,
+      chapters: Array.from(new Set(events.map((e) => e.chapter))).sort((a, b) => a - b),
+      handled: events.filter((e) => e.verb)
+    }))
+    .filter((p) => p.chapters.length >= 2 && (p.handled.length > 0 || p.events.length >= 3))
+    .sort(
+      (a, b) =>
+        b.chapters.length - a.chapters.length ||
+        b.handled.length - a.handled.length ||
+        b.events.length - a.events.length
+    )
+    .slice(0, maxProps);
+
+  const lines = ranked.map(({ noun, events, chapters, handled }) => {
+    const phrases = Array.from(new Set(events.map((e) => e.phrase))).slice(0, 4);
+    const handling = handled
+      .slice(0, 5)
+      .map((e) => `${e.coord} ${e.verb}: "${e.snippet}"`)
+      .join(' | ');
+    return `- ${noun} (Ch. ${chapters.join(', ')}) · as: ${phrases.map((p) => `"${p}"`).join(', ')}${
+      handling ? `\n    handled: ${handling}` : ''
+    }`;
+  });
+
+  return lines.length > 0 ? lines.join('\n') : '(No recurring portable props detected)';
+}

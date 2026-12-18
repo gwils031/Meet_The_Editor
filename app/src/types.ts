@@ -1,6 +1,6 @@
 export type AppScreen = 'bookshelf' | 'workspace';
 
-export type EditorMode = 'write' | 'continuity' | 'plot' | 'mechanics' | 'polish';
+export type EditorMode = 'write' | 'continuity' | 'plot' | 'mechanics' | 'polish' | 'review';
 
 export type LeftSection =
   | { type: 'chapter'; chapterId: string }
@@ -150,6 +150,43 @@ export interface BookSettings {
   worldNotes?: string;
 }
 
+export interface EditorialReviewEvidence {
+  chapterNumber: number;
+  paragraphId?: string;
+  quote: string;
+}
+
+export interface EditorialReviewFinding {
+  title: string;
+  severity: 'major' | 'moderate' | 'note';
+  detail: string;
+  suggestion: string;
+  chapters: number[];
+  evidence: EditorialReviewEvidence[];
+}
+
+export interface EditorialReviewSection {
+  key: string;
+  title: string;
+  findings: EditorialReviewFinding[];
+}
+
+export interface EditorialReviewStrength {
+  title: string;
+  detail: string;
+  chapterNumber?: number;
+  quote?: string;
+}
+
+export interface EditorialReviewReport {
+  generatedAt: string;
+  manuscriptHash: string;
+  overview: string;
+  strengths: EditorialReviewStrength[];
+  sections: EditorialReviewSection[];
+  priorities: string[];
+}
+
 export interface BookProject {
   id: string;
   title: string;
@@ -166,5 +203,6 @@ export interface BookProject {
   mechanicsAlerts: MechanicsAlert[];
   polishNotes: PolishNote[];
   plotThreads: PlotThread[];
+  editorialReview?: EditorialReviewReport;
   settings: BookSettings;
 }

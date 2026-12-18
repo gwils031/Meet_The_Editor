@@ -1,6 +1,20 @@
 import type { BookProject, Chapter, MechanicsAlert, PolishNote } from '../types';
 
-const DUPLICATE_WORD_RE = /\b([a-zA-Z]{2,})\s+\1\b/gi;
+// Same-paragraph only (no newline crossing), case-insensitive backreference
+const DUPLICATE_WORD_RE = /\b([a-zA-Z]{2,})[ \t\u00A0]+\1\b/gi;
+// Grammatical or idiomatic doubles that are usually intentional ("had had", "that that", "what it is is")
+const LEGIT_DOUBLED_WORDS = new Set([
+  'had', 'that', 'is', 'do', 'very', 'no', 'so', 'bye', 'ha', 'haha', 'hee', 'ho', 'far', 'really',
+  'knock', 'tut', 'tsk', 'well', 'there', 'now', 'go', 'yes', 'oh', 'ah', 'boo', 'chop', 'hush',
+  'pooh', 'night', 'many', 'blah', 'yada', 'la', 'na', 'choo', 'bang', 'tick', 'tock', 'quick',
+  'more', 'again', 'round', 'over', 'on', 'dum', 'mm', 'hmm', 'uh', 'er', 'um', 'rah', 'wait'
+]);
+// Minimum normalized length for a single repeated paragraph to count (avoids "Seven." / "No." echoes)
+const MIN_REPEAT_PARA_CHARS = 12;
+const MIN_REPEAT_PARA_WORDS = 3;
+const MIN_REPEAT_SENTENCE_WORDS = 6;
+const MAX_REPEAT_BLOCK = 3;
+const SENTENCE_SPAN_RE = /[^.!?\u2026]+(?:[.!?\u2026]+["\u201D\u2019')\]]*)?\s*/g;
 const DOUBLE_SPACE_RE = / {2,}/g;
 const DIALOGUE_TAG_PERIOD_RE = /([.])[”"]\s+(he|she|they|[A-Z][a-z]+)\s+(said|asked|whispered|murmured|replied|muttered|called|shouted|replied)\b/g;
 const FILTER_WORD_RE = /\b(she|he|they|I)\s+(saw|heard|felt|realized|noticed|watched)\b/gi;
@@ -93,6 +107,45 @@ function levenshtein1(a: string, b: string): boolean {
   return diffs === 1;
 }
 
+/** Case-, quote- and whitespace-insensitive form used for repeat detection. */
+function normalizeForRepeat(text: string): string {
+  return text
+    .toLowerCase()
+    .replace(/[\u201C\u201D\u201E\u201F\u2033\u00AB\u00BB]/g, '"')
+    .replace(/[\u2018\u2019\u201A\u201B\u2032]/g, "'")
+    .replace(/[\u2013\u2014]/g, '-')
+    .replace(/\u2026/g, '...')
+    .replace(/\*/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function countWords(normalized: string): number {
+  return normalized ? normalized.split(' ').length : 0;
+}
+
+/** Short stable FNV-1a hash so dismissal ids survive paragraph re-numbering. */
+function shortHash(text: string): string {
+  let h = 0x811c9dc5;
+  for (let i = 0; i < text.length; i++) {
+    h ^= text.charCodeAt(i);
+    h = Math.imul(h, 0x01000193);
+  }
+  return (h >>> 0).toString(36);
+}
+
+function snippetOf(text: string, max = 80): string {
+  const t = text.trim();
+  if (t.length <= max) return t;
+  const cut = t.slice(0, max);
+  const lastSpace = cut.lastIndexOf(' ');
+  return lastSpace > max * 0.5 ? cut.slice(0, lastSpace) : cut;
+}
+
+function paraRange(start: number, count: number): string {
+  return count === 1 ? `¶${start + 1}` : `¶${start + 1}–${start + count}`;
+}
+
 export interface BookAuditIndex {
   globalNounCounts: Map<string, number>;
   bookLower: string;
@@ -135,6 +188,7 @@ export function buildBookAuditIndex(book: BookProject): BookAuditIndex {
  * - Cross-chapter proper noun spelling variants (e.g., Eldorya vs Eldoria)
  * - Compound / hyphenation consistency (e.g., harbor master vs harbormaster)
  * - Doubled words (e.g., "the the")
+ * - Repeated passages (1–3 paragraphs duplicated back-to-back) & repeated sentences within a paragraph
  * - Unclosed dialogue quotation marks & dialogue tag punctuation
  * - Extra double spaces
  */
@@ -214,10 +268,13 @@ export function auditChapterMechanics(
     }
   }
 
-  // 3. Doubled words ("the the")
+  // 3. Doubled words ("the the"), skipping intentional doubles ("had had") and proper names ("Bora Bora")
   for (const match of chapterText.matchAll(DUPLICATE_WORD_RE)) {
     const full = match[0];
     const single = match[1];
+    if (LEGIT_DOUBLED_WORDS.has(single.toLowerCase())) continue;
+    const secondWord = full.slice(full.length - single.length);
+    if (/^[A-Z]/.test(secondWord)) continue;
     pushAlert({
       id: `mech-dup-${chapter.id}-${full.toLowerCase()}`,
       chapterId: chapter.id,
@@ -386,6 +443,87 @@ export function auditChapterMechanics(
       status: 'open'
     });
   }
+
+  // 7. Repeated passages: a run of 1–3 paragraphs immediately repeated verbatim (copy-paste slips)
+  const paras = chapter.paragraphs;
+  const norms = paras.map(normalizeForRepeat);
+  const isProse = (n: string) => /[a-z0-9]/.test(n);
+  const blockEquals = (a: number, b: number, n: number) => {
+    for (let k = 0; k < n; k++) {
+      if (norms[a + k] !== norms[b + k]) return false;
+    }
+    return true;
+  };
+  for (let i = 0; i < norms.length; ) {
+    let hit = 0;
+    for (let n = MAX_REPEAT_BLOCK; n >= 1; n--) {
+      if (i + 2 * n > norms.length) continue;
+      if (!blockEquals(i, i + n, n)) continue;
+      let chars = 0;
+      let prose = true;
+      for (let k = 0; k < n; k++) {
+        if (!isProse(norms[i + k])) prose = false;
+        chars += norms[i + k].length;
+      }
+      if (!prose || chars < MIN_REPEAT_PARA_CHARS) continue;
+      if (n === 1 && countWords(norms[i]) < MIN_REPEAT_PARA_WORDS) continue;
+      // A block of identical paragraphs is better described as a single-paragraph repeat
+      if (n > 1 && norms.slice(i, i + n).every((s) => s === norms[i])) continue;
+      // 3+ consecutive copies (chants, refrains) or a block already preceded by itself are deliberate
+      if (i + 3 * n <= norms.length && blockEquals(i, i + 2 * n, n)) continue;
+      if (i - n >= 0 && blockEquals(i - n, i, n)) continue;
+      hit = n;
+      break;
+    }
+    if (!hit) {
+      i++;
+      continue;
+    }
+    const dupStart = i + hit;
+    const blockKey = norms.slice(i, i + hit).join('\n');
+    const lead = snippetOf(paras[dupStart], 48);
+    const label = hit === 1 ? 'Repeated paragraph' : `Repeated passage (${hit} paragraphs)`;
+    pushAlert({
+      id: `mech-reppara-${chapter.id}-${shortHash(blockKey)}`,
+      chapterId: chapter.id,
+      category: 'Repeated Word / Typo',
+      title: `${label}: ${paraRange(i, hit)} repeated as ${paraRange(dupStart, hit)}`,
+      description: `“${lead}${lead.length < paras[dupStart].trim().length ? '…' : ''}” appears twice in a row verbatim — likely a copy-paste slip. Delete ${paraRange(dupStart, hit)} if unintended.`,
+      matchText: snippetOf(paras[dupStart]),
+      fixLabel: `Review ${paraRange(dupStart, hit)}`,
+      status: 'open'
+    });
+    i += 2 * hit;
+  }
+
+  // 8. Repeated sentence inside one paragraph ("She left. She left." with 6+ words) — one-click removal
+  paras.forEach((para, pIdx) => {
+    if (para.length < 40) return;
+    const spans: { start: number; end: number; norm: string }[] = [];
+    for (const m of para.matchAll(SENTENCE_SPAN_RE)) {
+      const start = m.index ?? 0;
+      spans.push({ start, end: start + m[0].length, norm: normalizeForRepeat(m[0]) });
+    }
+    for (let k = 0; k + 1 < spans.length; k++) {
+      const a = spans[k];
+      const b = spans[k + 1];
+      if (a.norm !== b.norm || countWords(a.norm) < MIN_REPEAT_SENTENCE_WORDS) continue;
+      const full = para.slice(a.start, b.end).trimEnd();
+      const single = para.slice(a.start, a.end).trimEnd();
+      pushAlert({
+        id: `mech-repsent-${chapter.id}-${shortHash(a.norm)}`,
+        chapterId: chapter.id,
+        category: 'Repeated Word / Typo',
+        title: `Repeated sentence in ${paraRange(pIdx, 1)}`,
+        description: `“${snippetOf(single, 60)}${single.length > 60 ? '…' : ''}” is written twice in a row — likely a copy-paste slip.`,
+        matchText: full,
+        replacement: single,
+        fixLabel: 'Fix: remove duplicate sentence',
+        status: 'open'
+      });
+      k++;
+    }
+  });
 
   return alerts;
 }

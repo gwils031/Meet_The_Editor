@@ -24,6 +24,7 @@ import { AISetupModal } from './components/AISetupModal';
 import { AnnotatedLensView } from './components/AnnotatedLensView';
 import { BookshelfView } from './components/BookshelfView';
 import { ContinuityResolverView } from './components/ContinuityResolverView';
+import { EditorialReviewView } from './components/EditorialReviewView';
 import { ExportModal } from './components/ExportModal';
 import { OnboardingFlow } from './components/OnboardingFlow';
 import { PlotBoardView } from './components/PlotBoardView';
@@ -38,6 +39,7 @@ import {
   exportCleanDocx,
   exportStoryBibleMarkdown
 } from './engine/docxIO';
+import { runEditorialReviewAI } from './engine/editorialReview';
 import { importManuscriptFile } from './engine/manuscriptImport';
 import {
   auditChapterPolishAI,
@@ -109,9 +111,9 @@ export default function App() {
   const [showOnboarding, setShowOnboarding] = useState<boolean>(
     () => !isAIConfigured(loadAIConfig()) && !loadOnboardingDone()
   );
-  const [aiBusy, setAiBusy] = useState<'full' | 'bible' | 'continuity' | 'plot' | 'polish' | null>(
-    null
-  );
+  const [aiBusy, setAiBusy] = useState<
+    'full' | 'bible' | 'continuity' | 'plot' | 'polish' | 'review' | null
+  >(null);
   const aiAbortRef = useRef<AbortController | null>(null);
   const [aiBanner, setAiBanner] = useState<{
     tone: 'busy' | 'success' | 'error';
@@ -186,6 +188,10 @@ export default function App() {
       } else if (e.key === '5') {
         e.preventDefault();
         setMode('polish');
+        setResolvingConflictId(null);
+      } else if (e.key === '6') {
+        e.preventDefault();
+        setMode('review');
         setResolvingConflictId(null);
       }
     };
@@ -447,6 +453,7 @@ export default function App() {
     setLeftSection({ type: 'chapter', chapterId: found.id });
     setResolvingConflictId(null);
     if (mode === 'plot') setMode('continuity');
+    else if (mode === 'review') setMode('write');
   };
 
   const handleJumpToChapterNumber = (chapterNumber: number) => {
@@ -1104,6 +1111,44 @@ export default function App() {
     }
   };
 
+  const handleRunEditorialReviewAI = async () => {
+    const cfg = requireAIConfig();
+    if (!cfg || !activeBook) return;
+    if (cfg.provider === 'webchat') {
+      showToast('Editorial Review requires an API provider like Google Gemini — add a free key in AI Setup');
+      setShowAISetupModal(true);
+      return;
+    }
+    aiAbortRef.current?.abort();
+    const controller = new AbortController();
+    aiAbortRef.current = controller;
+    try {
+      setAiBusy('review');
+      const label = `Reviewing "${activeBook.title}"`;
+      setAiBanner({ tone: 'busy', message: `${label}…` });
+      const report = await runEditorialReviewAI(cfg, activeBook, {
+        signal: controller.signal,
+        onProgress: (ev) => setAiBanner({ tone: 'busy', message: formatAIProgress(label, ev) })
+      });
+      updateActiveBook((book) => ({
+        ...book,
+        editorialReview: report
+      }));
+      const findingCount = report.sections.reduce((sum, s) => sum + s.findings.length, 0);
+      const msg = `Editorial letter ready — ${report.strengths.length} strengths, ${findingCount} developmental notes`;
+      setAiBanner({ tone: 'success', message: msg });
+      showToast(msg);
+    } catch (err) {
+      const msg =
+        err instanceof Error ? `Editorial review failed: ${err.message}` : 'Editorial review failed';
+      setAiBanner({ tone: 'error', message: msg });
+      showToast(msg);
+    } finally {
+      aiAbortRef.current = null;
+      setAiBusy(null);
+    }
+  };
+
   const handleClearAICache = () => {
     updateActiveBook((book) => ({
       ...book,
@@ -1322,7 +1367,8 @@ export default function App() {
               { id: 'continuity', label: 'Continuity', dot: 'bg-[var(--amber-accent)]' },
               { id: 'plot', label: 'Plot', dot: 'bg-[var(--amber-accent)]' },
               { id: 'mechanics', label: 'Mechanics', dot: 'bg-[var(--slate-accent)]' },
-              { id: 'polish', label: 'Polish', dot: 'bg-[var(--ochre-accent)]' }
+              { id: 'polish', label: 'Polish', dot: 'bg-[var(--ochre-accent)]' },
+              { id: 'review', label: 'Review', dot: 'bg-[var(--sage-accent)]' }
             ] as const
           ).map((item) => {
             const isActive = mode === item.id;
@@ -1524,7 +1570,7 @@ export default function App() {
                           onClick={() => {
                             setActiveChapterId(ch.id);
                             setLeftSection({ type: 'chapter', chapterId: ch.id });
-                            if (mode === 'plot') setMode('write');
+                            if (mode === 'plot' || mode === 'review') setMode('write');
                           }}
                           className="flex-1 text-left truncate cursor-pointer"
                         >
@@ -1720,6 +1766,13 @@ export default function App() {
             onUpdateThread={handleUpdateThread}
             onDeleteThread={handleDeleteThread}
             onAddThread={handleAddThread}
+          />
+        ) : mode === 'review' ? (
+          <EditorialReviewView
+            book={activeBook}
+            isRunning={aiBusy === 'review'}
+            onRunReview={() => void handleRunEditorialReviewAI()}
+            onJumpToChapterNumber={handleJumpToChapterNumber}
           />
         ) : mode === 'write' ? (
           <WriteView

@@ -20,7 +20,11 @@ import {
   type IncomingChapterSummary,
   type SmartContextResult
 } from './chapterCache';
-import { buildChronologyIndex, buildModifiedObjectIndex } from './suspectIndex';
+import {
+  buildChronologyIndex,
+  buildModifiedObjectIndex,
+  buildRecurringPropIndex
+} from './suspectIndex';
 
 export type AuditKind = 'full' | 'bible' | 'continuity' | 'plot';
 
@@ -339,13 +343,18 @@ const PLOT_THREAD_SCHEMA = {
   type: 'object',
   properties: {
     title: { type: 'string', description: 'Concise name of the plot arc, unresolved setup, Chekhov gun, or nonfiction theme.' },
-    status: { type: 'string', enum: ['open', 'active', 'resolved', 'setup'] },
+    status: {
+      type: 'string',
+      enum: ['open', 'active', 'resolved', 'setup'],
+      description: 'ONLY use "resolved" when the manuscript explicitly explains, settles, or pays off the thread on the page. Ambiguous endings, unexplained mysteries, or reappearing elements without explanation MUST remain "open" or "setup".'
+    },
     statusText: { type: 'string', description: '1-line status citing setup chapter and latest chapter.' },
     startChapter: { type: 'integer' },
     endChapter: { type: 'integer' },
     category: {
       type: 'string',
-      enum: ["Chekhov's Guns", 'Unresolved Subplots', 'Resolved', 'Suspense / Pacing']
+      enum: ["Chekhov's Guns", 'Unresolved Subplots', 'Resolved', 'Suspense / Pacing'],
+      description: 'Use "Chekhov\'s Guns" for concrete dropped objects/clues/deadlines, "Unresolved Subplots" for unanswered mysteries/arcs, "Resolved" ONLY for explicitly concluded threads, and "Suspense / Pacing" for structural tension threads.'
     },
     notes: { type: 'string', description: '1-sentence editorial note on payoff, gap, or development.' }
   },
@@ -505,9 +514,9 @@ Every paragraph is tagged with [Cx.Py]. You are also given an auto-extracted CHR
 YOUR ONLY FOCUS: Cross-check EVERY entry in the Chronology Index against every other entry AND the full text—from Chapter 1 all the way through the FINAL chapter. Do NOT stop after finding 2 or 3 items!
 Look for:
 1. Impossible chronology: e.g., an interview, document, or reaction dated BEFORE the event it discusses (such as a 2003 document discussing a 2009 event).
-2. Birth-year / age / elapsed-time math contradictions that the prose treats as normal fact.
+2. Birth-year / age / elapsed-time math contradictions and conflicting birth years or dates for the same person across chapters that the prose treats as normal fact.
 3. Time-of-day or sequence contradictions (e.g., narrator states one clock time, then immediately states a different time).
-4. Number, room-number, or statistic/figure contradictions across chapters.
+4. Unreconciled numeric, headcount, passenger count, room-number, or statistic/figure shifts across chapters that silently increment or change without explanation in the text.
 
 DO NOT FLAG:
 - Changes that a character or narrator explicitly argues about or points out as impossible in dialogue/prose (e.g., "That's impossible", "She was not six in 1998. She was two.").
@@ -517,13 +526,15 @@ Be exhaustive—return EVERY concrete unacknowledged timeline/date/number discre
 Cite exact [Cx.Py] paragraph IDs ("earlierParagraphId", "currentParagraphId") and short 2-8 word EXACT verbatim phrases ("earlierPhrase", "currentPhrase") from those paragraphs.`;
 
 const CONTINUITY_PHYSICAL_SYSTEM = `You are a specialist continuity copyeditor performing an EXHAUSTIVE PROPS, PHYSICAL DETAILS, SPATIAL & INVENTORY AUDIT (fiction or nonfiction, checking BOTH cross-chapter AND within-chapter).
-Every paragraph is tagged with [Cx.Py]. You are also given an auto-extracted MODIFIED-OBJECT INDEX listing recurring nouns that appear with different material, color, or state descriptors across the book.
+Every paragraph is tagged with [Cx.Py]. You are given TWO auto-extracted ledgers:
+- MODIFIED-OBJECT INDEX: recurring nouns that appear with different material, color, or state descriptors across the book.
+- RECURRING PROP & HANDLING LEDGER: recurring portable objects and every chapter/paragraph where they are picked up, left behind, pocketed, placed, or used.
 
-YOUR ONLY FOCUS: Inspect EVERY entry in the Modified-Object Index AND track physical objects, fixed architectural features, locations, character traits, and item inventory from Chapter 1 all the way through the FINAL chapter. Do NOT stop after Chapter 1!
+YOUR ONLY FOCUS: Inspect EVERY entry in BOTH ledgers AND track physical objects, fixed architectural features, locations, character traits, and item inventory from Chapter 1 all the way through the FINAL chapter. Do NOT stop after Chapter 1!
 Look for:
 1. Prop / object material, color, or physical detail drift (e.g., an object described as metal in an earlier chapter silently described as wooden in a later chapter, or a watch/clock face changing unexpectedly without remark).
 2. Spatial / location teleportation (a fixed feature like a door, room, or landmark established inside Location A silently treated as being inside a completely different Location B).
-3. Inventory & staging slips (an item put in a pocket or left on a porch suddenly appearing on a table or in the kitchen; using a phone/device established as disconnected without explanation).
+3. Inventory & container teleportation / staging slips: audit the RECURRING PROP & HANDLING LEDGER closely for an object left in Location A that silently appears inside a bag, pocket, or another location in a later chapter with NO transfer or pickup in between, OR using a phone/device established as disconnected without explanation.
 4. Physical trait, name spelling, or nonfiction terminology/definition contradictions.
 
 DO NOT FLAG:
@@ -534,20 +545,23 @@ Be exhaustive—return EVERY concrete unacknowledged physical/spatial/inventory 
 Cite exact [Cx.Py] paragraph IDs ("earlierParagraphId", "currentParagraphId") and short 2-8 word EXACT verbatim phrases ("earlierPhrase", "currentPhrase") from those paragraphs.`;
 
 const STORY_BIBLE_AND_PLOT_SYSTEM_BASE = `You are a meticulous developmental and copyeditor building a COMPREHENSIVE Reference Bible and Thread Map from a manuscript (fiction or nonfiction).
-Every full-text paragraph is tagged with [Cx.Py]. Unchanged chapters may appear as [CACHED SUMMARY] digests.
+Every full-text paragraph is tagged with [Cx.Py]. Unchanged chapters may appear as [CACHED SUMMARY] digests. You are also given an auto-extracted RECURRING PROP INDEX listing portable objects and items that appear across multiple chapters.
 
-1. "entities" (BE THOROUGH — do NOT stop at 3 or 4 entries! Aim for 10-22 entries on a multi-chapter manuscript):
+1. "entities" (BE THOROUGH — do NOT stop at 3 or 4 entries! Aim for 12-26 entries on a multi-chapter manuscript):
    - "characters": Extract EVERY recurring or speaking character (fiction) or key person/subject/historical figure (nonfiction), including notable minor figures (e.g., clerks, lawyers, antagonists, specialists).
    - "locations": Extract EVERY distinct named setting, building, town, or landmark (fiction) or city/institution/organization (nonfiction).
-   - "items-lore": Extract EVERY recurring prop, key artifact, document, or world-rule/event (fiction) or core concept, term, framework, or primary source (nonfiction).
+   - "items-lore": Cross-check the RECURRING PROP INDEX and extract EVERY recurring physical prop, key, document, photograph, light source, vessel/tool, or core world-rule/event (fiction) OR core concept, term, framework, or primary source (nonfiction). Aim for 6-12 items-lore entries on a multi-chapter manuscript — NEVER stop at 3!
    - Include accurate chaptersPresent, concise traits, and grounded mentions.
 
-2. "plotThreads" (BE THOROUGH — map 6-12 concrete threads):
-   - Include ALL major active/resolved plot arcs (fiction) or core arguments/case studies (nonfiction).
-   - EXPLICITLY hunt for unresolved setups, dropped deadlines, unanswered warnings, and unpaid Chekhov's guns (category: "Chekhov's Guns" or "Unresolved Subplots") so the author never accidentally drops a thread!`;
+2. "plotThreads" (BE THOROUGH — map 8-16 concrete threads):
+   - Include ALL major plot arcs, mysteries, and character arcs (fiction) or core arguments and case studies (nonfiction).
+   - STRICT RULE ON "resolved": NEVER mark a thread status as "resolved" (or category "Resolved") just because it reappears in the final chapter or ends ambiguously! ONLY use "resolved" when the manuscript explicitly explains, settles, or delivers a concrete on-page payoff. If a mystery, fate, or object's rules remain ambiguous or unexplained at the end, keep it "open" under "Unresolved Subplots" (or "Chekhov's Guns").
+   - EXPLICITLY hunt for dropped objects, unexplained dates/deadlines, unrecovered items, unanswered promises/warnings, and unpaid setups ("Chekhov's Guns" or "Unresolved Subplots") so the author never accidentally drops a thread!`;
 
 const PLOT_SYSTEM_BASE = `You are a developmental book editor mapping narrative arcs, setups/Chekhov's guns, and subplots (fiction) OR recurring themes, arguments, and case studies (nonfiction) across chapters.
-Return 5-10 concrete threads grounded in the manuscript with accurate startChapter, endChapter, status, and category.`;
+Return 8-16 concrete threads grounded in the manuscript with accurate startChapter, endChapter, status, and category.
+- STRICT RULE ON "resolved": NEVER mark a thread status as "resolved" (or category "Resolved") merely because it reappears near the end or concludes ambiguously. Only mark "resolved" when explicitly explained or settled on the page.
+- Actively hunt for concrete dropped setups, objects, deadlines, unrecovered items, and unanswered promises under "Chekhov's Guns" and "Unresolved Subplots".`;
 
 // ---------------------------------------------------------------------------
 // Parsers
@@ -937,10 +951,11 @@ async function runParallelContinuityCritics(
   const contCtx = buildContinuityManuscriptContext(book);
   const chronologyIndex = buildChronologyIndex(book);
   const modifiedObjectIndex = buildModifiedObjectIndex(book);
+  const recurringPropIndex = buildRecurringPropIndex(book);
 
   const timelinePrompt = `${header}\n\nCHRONOLOGY & NUMERIC INDEX (Auto-Extracted):\n${chronologyIndex}\n\nReference Bible Fact Ledger:\n${bibleSummary || '(None yet)'}\n\nManuscript (with [Cx.Py] Paragraph IDs):\n${contCtx.serialized}`;
 
-  const physicalPrompt = `${header}\n\nMODIFIED-OBJECT & PROP INDEX (Auto-Extracted):\n${modifiedObjectIndex}\n\nReference Bible Fact Ledger:\n${bibleSummary || '(None yet)'}\n\nManuscript (with [Cx.Py] Paragraph IDs):\n${contCtx.serialized}`;
+  const physicalPrompt = `${header}\n\nMODIFIED-OBJECT & PROP INDEX (Auto-Extracted):\n${modifiedObjectIndex}\n\nRECURRING PROP & HANDLING LEDGER (Auto-Extracted):\n${recurringPropIndex}\n\nReference Bible Fact Ledger:\n${bibleSummary || '(None yet)'}\n\nManuscript (with [Cx.Py] Paragraph IDs):\n${contCtx.serialized}`;
 
   // Run 2 focused specialist critics in parallel on the 500-RPD / 15-RPM tier (`fast` + `medium` thinking)
   // so parallel checks never trip 5-RPM / 20-RPD free-tier caps:
@@ -1019,6 +1034,7 @@ export async function runFullManuscriptScan(
 
   // Stage 1: Reference Bible + Plot/Theme Threads + Smart Chapter Summaries (uses Smart Cache)
   const ctx = buildSmartManuscriptContext(book);
+  const recurringPropIndex = buildRecurringPropIndex(book);
   const stage1Sys = `${STORY_BIBLE_AND_PLOT_SYSTEM_BASE}${buildSummaryCacheInstruction(ctx.fullTextChapters)}`;
 
   const stage1Parsed = await runAndParseJson<{
@@ -1029,7 +1045,7 @@ export async function runFullManuscriptScan(
     config,
     'fast',
     stage1Sys,
-    `${header}\n\n${ctx.serialized}`,
+    `${header}\n\nRECURRING PROP INDEX (Auto-Extracted):\n${recurringPropIndex}\n\n${ctx.serialized}`,
     {
       jsonSchema: STORY_BIBLE_AND_PLOT_SCHEMA,
       thinkingLevel: 'medium',

@@ -1,0 +1,460 @@
+import type { BookProject, Chapter, MechanicsAlert, PolishNote } from '../types';
+
+const DUPLICATE_WORD_RE = /\b([a-zA-Z]{2,})\s+\1\b/gi;
+const DOUBLE_SPACE_RE = / {2,}/g;
+const DIALOGUE_TAG_PERIOD_RE = /([.])[”"]\s+(he|she|they|[A-Z][a-z]+)\s+(said|asked|whispered|murmured|replied|muttered|called|shouted|replied)\b/g;
+const FILTER_WORD_RE = /\b(she|he|they|I)\s+(saw|heard|felt|realized|noticed|watched)\b/gi;
+// Only match MID-SENTENCE capitalized words so sentence/dialogue starters like "Come" / "Some" are never confused with proper nouns
+const MID_SENTENCE_PROPER_RE = /(?<![.!?\n“"‘']\s)(?<!^[“"‘']?)\b([A-Z][a-z]{3,})\b/g;
+
+const COMMON_ENGLISH_CAPITALIZED = new Set([
+  'The', 'This', 'That', 'These', 'Those', 'When', 'Where', 'While', 'Then', 'There', 'Their',
+  'They', 'Them', 'Inside', 'Outside', 'After', 'Before', 'Every', 'From', 'With', 'Without',
+  'About', 'Above', 'Below', 'Beneath', 'Behind', 'Between', 'Through', 'Toward', 'Towards',
+  'Across', 'Against', 'Along', 'Around', 'During', 'Until', 'Unless', 'Because', 'Although',
+  'Though', 'However', 'Suddenly', 'Finally', 'Slowly', 'Quickly', 'Quietly', 'Chapter', 'Draft',
+  'Still', 'Never', 'Always', 'Maybe', 'Perhaps', 'Nothing', 'Something', 'Everyone', 'Nobody',
+  'Someone', 'Come', 'Some', 'Here', 'What', 'Wait', 'Good', 'Look', 'Take', 'Stop', 'Keep',
+  'Back', 'Down', 'Over', 'Just', 'Only', 'Even', 'Your', 'More', 'Most', 'Much', 'Each', 'Both',
+  'None', 'Been', 'Have', 'Will', 'Were', 'Into', 'Than', 'Like', 'Time', 'Make', 'Made', 'Said',
+  'Left', 'Right', 'Long', 'Last', 'Next', 'First', 'Once', 'Under', 'Could', 'Would', 'Should',
+  'Might', 'Must', 'Does', 'Three', 'Four', 'Five', 'Seven', 'Eight', 'Nine', 'Morning', 'Night',
+  'Evening', 'Winter', 'Summer', 'Autumn', 'Spring', 'October', 'November', 'December', 'January',
+  'February', 'March', 'April', 'June', 'July', 'August', 'September', 'Monday', 'Tuesday',
+  'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'
+]);
+
+const STOPWORDS = new Set([
+  'about', 'after', 'again', 'against', 'almost', 'alone', 'along', 'already', 'always', 'among',
+  'another', 'around', 'asked', 'away', 'back', 'because', 'been', 'before', 'began', 'behind',
+  'being', 'below', 'beneath', 'beside', 'between', 'beyond', 'could', 'didnt', 'doesnt', 'down',
+  'during', 'enough', 'every', 'first', 'found', 'from', 'front', 'going', 'great', 'hadnt',
+  'have', 'having', 'head', 'here', 'herself', 'himself', 'into', 'just', 'keep', 'knew', 'know',
+  'last', 'later', 'left', 'like', 'little', 'long', 'look', 'looked', 'looking', 'made', 'make',
+  'many', 'might', 'more', 'most', 'much', 'must', 'myself', 'never', 'next', 'night', 'nothing',
+  'once', 'only', 'open', 'other', 'over', 'place', 'right', 'room', 'said', 'same', 'seem',
+  'seemed', 'should', 'side', 'since', 'small', 'some', 'something', 'soon', 'still', 'stood',
+  'such', 'take', 'tell', 'than', 'that', 'their', 'them', 'then', 'there', 'these', 'they',
+  'thing', 'think', 'this', 'those', 'though', 'thought', 'three', 'through', 'time', 'told',
+  'took', 'toward', 'towards', 'turned', 'under', 'until', 'upon', 'very', 'voice', 'want',
+  'water', 'were', 'what', 'when', 'where', 'which', 'while', 'white', 'whole', 'whose', 'will',
+  'with', 'within', 'without', 'word', 'words', 'work', 'would', 'years', 'your'
+]);
+
+const CRUTCH_ALTERNATIVES: Record<string, string[]> = {
+  scanning: ['searching', 'peering through', 'tracing'],
+  suddenly: ['at once', 'without warning', '(cut entirely)'],
+  just: ['(cut entirely)', 'merely', 'barely'],
+  nodded: ['inclined her head', 'agreed', 'let out a breath'],
+  shrugged: ['lifted a shoulder', 'stayed quiet'],
+  felt: ['(show physical sensation)']
+};
+
+const CLICHE_LIST: { phrase: string; alternatives: string[]; note: string }[] = [
+  {
+    phrase: 'skeletal silhouettes',
+    alternatives: ['ribbed timbers', 'ragged spars', 'tangled web of rigging'],
+    note: 'Familiar literary shorthand. Consider grounded maritime textures.'
+  },
+  {
+    phrase: 'let out a breath she didn’t know she was holding',
+    alternatives: ['exhaled slowly', 'her shoulders dropped'],
+    note: 'Overused fiction trope—consider a fresher physical beat.'
+  },
+  {
+    phrase: 'piercing gaze',
+    alternatives: ['steady stare', 'unblinking look'],
+    note: 'Common cliché; try grounding the eye contact in an action.'
+  }
+];
+
+function levenshtein1(a: string, b: string): boolean {
+  if (a === b) return false;
+  if (Math.abs(a.length - b.length) > 1) return false;
+  let diffs = 0;
+  let i = 0;
+  let j = 0;
+  while (i < a.length && j < b.length) {
+    if (a[i] === b[j]) {
+      i++;
+      j++;
+    } else {
+      diffs++;
+      if (diffs > 1) return false;
+      if (a.length > b.length) i++;
+      else if (b.length > a.length) j++;
+      else {
+        i++;
+        j++;
+      }
+    }
+  }
+  if (i < a.length || j < b.length) diffs++;
+  return diffs === 1;
+}
+
+export interface BookAuditIndex {
+  globalNounCounts: Map<string, number>;
+  bookLower: string;
+}
+
+/**
+ * Precomputes book-wide proper noun frequencies and lowercase corpus ONCE per book (O(N) instead of O(N^2)).
+ */
+export function buildBookAuditIndex(book: BookProject): BookAuditIndex {
+  const globalNounCounts = new Map<string, number>();
+  const allParts: string[] = [];
+
+  for (const ch of book.chapters) {
+    const text = ch.paragraphs.join('\n\n');
+    allParts.push(text);
+    for (const para of ch.paragraphs) {
+      for (const match of para.matchAll(MID_SENTENCE_PROPER_RE)) {
+        const word = match[1];
+        if ((match.index ?? 0) > 2 && !COMMON_ENGLISH_CAPITALIZED.has(word)) {
+          globalNounCounts.set(word, (globalNounCounts.get(word) ?? 0) + 1);
+        }
+      }
+    }
+  }
+
+  for (const dictWord of book.settings.customDictionary) {
+    if (/^[A-Z]/.test(dictWord) && !dictWord.includes(' ')) {
+      globalNounCounts.set(dictWord, (globalNounCounts.get(dictWord) ?? 0) + 5);
+    }
+  }
+
+  return {
+    globalNounCounts,
+    bookLower: allParts.join(' ').toLowerCase()
+  };
+}
+
+/**
+ * Deterministic zero-cost Mechanics engine:
+ * - Cross-chapter proper noun spelling variants (e.g., Eldorya vs Eldoria)
+ * - Compound / hyphenation consistency (e.g., harbor master vs harbormaster)
+ * - Doubled words (e.g., "the the")
+ * - Unclosed dialogue quotation marks & dialogue tag punctuation
+ * - Extra double spaces
+ */
+export function auditChapterMechanics(
+  book: BookProject,
+  chapter: Chapter,
+  dismissedSet: Set<string>,
+  precomputedIndex?: BookAuditIndex
+): MechanicsAlert[] {
+  const alerts: MechanicsAlert[] = [];
+  const seenKeys = new Set<string>();
+  const chapterText = chapter.paragraphs.join('\n\n');
+
+  const pushAlert = (alert: MechanicsAlert) => {
+    if (dismissedSet.has(alert.id) || seenKeys.has(alert.id)) return;
+    seenKeys.add(alert.id);
+    alerts.push(alert);
+  };
+
+  // 1. Use precomputed book-wide mid-sentence proper noun frequency map (O(1) per chapter)
+  const { globalNounCounts, bookLower } = precomputedIndex ?? buildBookAuditIndex(book);
+
+  for (const para of chapter.paragraphs) {
+    for (const match of para.matchAll(MID_SENTENCE_PROPER_RE)) {
+      const word = match[1];
+      if ((match.index ?? 0) <= 2 || COMMON_ENGLISH_CAPITALIZED.has(word)) continue;
+      const myCount = globalNounCounts.get(word) ?? 1;
+      for (const [candidate, candCount] of globalNounCounts.entries()) {
+        if (
+          candCount >= myCount + 3 &&
+          word.length >= 5 &&
+          candidate.length >= 5 &&
+          levenshtein1(word.toLowerCase(), candidate.toLowerCase())
+        ) {
+          pushAlert({
+            id: `mech-var-${chapter.id}-${word}`,
+            chapterId: chapter.id,
+            category: 'Spelling Variant',
+            title: `'${word}' vs '${candidate}' (${candCount}x)`,
+            description: `Ch. ${chapter.number} uses '${word}', while '${candidate}' is established across the manuscript.`,
+            matchText: word,
+            replacement: candidate,
+            fixLabel: `Standardize to ${candidate}`,
+            status: 'open'
+          });
+          break;
+        }
+      }
+    }
+  }
+
+  // 2. Compound / hyphenation consistency (e.g., "harbor master" vs "harbormaster")
+  const compoundPairs: [string, string][] = [
+    ['harbor master', 'harbormaster'],
+    ['sea wall', 'sea-wall'],
+    ['slip way', 'slipway'],
+    ['dry dock', 'drydock']
+  ];
+  for (const [spaced, closed] of compoundPairs) {
+    if (chapterText.toLowerCase().includes(spaced)) {
+      const closedCount = bookLower.split(closed).length - 1;
+      if (closedCount >= 1 || book.settings.customDictionary.includes(closed)) {
+        const actualIdx = chapterText.toLowerCase().indexOf(spaced);
+        const exactMatch = chapterText.slice(actualIdx, actualIdx + spaced.length);
+        pushAlert({
+          id: `mech-comp-${chapter.id}-${spaced}`,
+          chapterId: chapter.id,
+          category: 'Hyphenation Inconsistency',
+          title: `'${exactMatch}' vs '${closed}'`,
+          description: `Used as two words here, whereas earlier chapters use '${closed}'.`,
+          matchText: exactMatch,
+          replacement: closed,
+          fixLabel: `Unify to ${closed}`,
+          status: 'open'
+        });
+      }
+    }
+  }
+
+  // 3. Doubled words ("the the")
+  for (const match of chapterText.matchAll(DUPLICATE_WORD_RE)) {
+    const full = match[0];
+    const single = match[1];
+    pushAlert({
+      id: `mech-dup-${chapter.id}-${full.toLowerCase()}`,
+      chapterId: chapter.id,
+      category: 'Repeated Word / Typo',
+      title: `Duplicate: '${full}'`,
+      description: `Repeated word detected in Chapter ${chapter.number}.`,
+      matchText: full,
+      replacement: single,
+      fixLabel: 'Fix: remove duplicate',
+      status: 'open'
+    });
+  }
+
+  // 4. Unclosed dialogue quotes per paragraph
+  chapter.paragraphs.forEach((para, idx) => {
+    const straightCount = (para.match(/"/g) ?? []).length;
+    const openCurly = (para.match(/“/g) ?? []).length;
+    const closeCurly = (para.match(/”/g) ?? []).length;
+    const hasUnclosed = straightCount % 2 === 1 || openCurly > closeCurly;
+
+    if (hasUnclosed && para.trim().length > 10) {
+      const words = para.trim().split(/\s+/);
+      const tail = words.slice(-2).join(' ');
+      const quoteChar = openCurly > closeCurly ? '”' : '"';
+      pushAlert({
+        id: `mech-quote-${chapter.id}-${idx}`,
+        chapterId: chapter.id,
+        category: 'Punctuation Alert',
+        title: 'Missing dialogue close quote',
+        description: `Paragraph ${idx + 1} has an unclosed quotation mark.`,
+        matchText: tail,
+        replacement: `${tail}${quoteChar}`,
+        fixLabel: 'Insert Quote',
+        status: 'open'
+      });
+    }
+  });
+
+  // 5. Dialogue-tag punctuation ("Move quickly." she murmured -> comma before speech tag)
+  for (const match of chapterText.matchAll(DIALOGUE_TAG_PERIOD_RE)) {
+    const full = match[0];
+    const fixed = full.replace(/\.([”"])/, ',$1');
+    pushAlert({
+      id: `mech-dtag-${chapter.id}-${full}`,
+      chapterId: chapter.id,
+      category: 'Punctuation Alert',
+      title: 'Dialogue tag punctuation',
+      description: 'Use a comma instead of a period before a dialogue tag (e.g., “Move quickly,” she murmured).',
+      matchText: full,
+      replacement: fixed,
+      fixLabel: 'Change period to comma',
+      status: 'open'
+    });
+  }
+
+  // 6. Extra double spaces
+  if (DOUBLE_SPACE_RE.test(chapterText)) {
+    pushAlert({
+      id: `mech-space-${chapter.id}`,
+      chapterId: chapter.id,
+      category: 'Punctuation Alert',
+      title: 'Extra double space',
+      description: 'Found consecutive spaces in this chapter.',
+      matchText: '  ',
+      replacement: ' ',
+      fixLabel: 'Collapse spaces',
+      status: 'open'
+    });
+  }
+
+  return alerts;
+}
+
+/**
+ * Low-noise deterministic Prose Polish engine:
+ * Only flags genuinely high-signal craft issues (no nitpicking normal past-perfect verbs or 2-sentence paragraphs).
+ */
+export function auditChapterPolish(
+  book: BookProject,
+  chapter: Chapter,
+  dismissedSet: Set<string>
+): PolishNote[] {
+  const notes: PolishNote[] = [];
+  const seenKeys = new Set<string>();
+  const chapterFullLower = chapter.paragraphs.join(' ').toLowerCase();
+
+  const pushNote = (note: PolishNote) => {
+    if (dismissedSet.has(note.id) || seenKeys.has(note.id)) return;
+    seenKeys.add(note.id);
+    notes.push(note);
+  };
+
+  // Pre-count watch words across the chapter; only flag when actually overused (3+ times in one chapter)
+  const overusedWatchWords = new Map<string, number>();
+  for (const watch of book.settings.watchWords) {
+    const re = new RegExp(`\\b${watch.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`, 'gi');
+    const count = (chapterFullLower.match(re) ?? []).length;
+    if (count >= 3) {
+      overusedWatchWords.set(watch, count);
+    }
+  }
+
+  chapter.paragraphs.forEach((para, pIdx) => {
+    const lowerPara = para.toLowerCase();
+
+    // 1. Overused watch-list crutch words (only when 3+ times in chapter)
+    for (const [watch, count] of overusedWatchWords.entries()) {
+      const re = new RegExp(`\\b${watch.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`, 'i');
+      const m = para.match(re);
+      if (m) {
+        pushNote({
+          id: `pol-watch-${chapter.id}-${watch}`,
+          chapterId: chapter.id,
+          category: 'Overused Verb',
+          title: `Repeated crutch word: '${m[0]}' (${count}x in Ch. ${chapter.number})`,
+          description: `'${m[0]}' appears ${count} times in this chapter. Consider trimming a few uses to sharpen your prose.`,
+          matchText: m[0],
+          paragraphIndex: pIdx,
+          alternatives: CRUTCH_ALTERNATIVES[watch.toLowerCase()],
+          status: 'open'
+        });
+      }
+    }
+
+    // 2. Clichés
+    for (const item of CLICHE_LIST) {
+      const idx = lowerPara.indexOf(item.phrase);
+      if (idx !== -1) {
+        const exact = para.slice(idx, idx + item.phrase.length);
+        pushNote({
+          id: `pol-cliche-${chapter.id}-${item.phrase}`,
+          chapterId: chapter.id,
+          category: 'Image Cliché',
+          title: `'${exact}'`,
+          description: item.note,
+          matchText: exact,
+          paragraphIndex: pIdx,
+          alternatives: item.alternatives,
+          isBracketed: true,
+          status: 'open'
+        });
+      }
+    }
+
+    // 3. Sensory filter words (capped cleanly so it doesn't spam)
+    for (const m of para.matchAll(FILTER_WORD_RE)) {
+      pushNote({
+        id: `pol-filter-${chapter.id}-${m[0].toLowerCase()}`,
+        chapterId: chapter.id,
+        category: 'Filter Word',
+        title: `Sensory filter: '${m[0]}'`,
+        description: 'Dropping the filter verb puts the reader directly inside the character’s experience.',
+        matchText: m[0],
+        paragraphIndex: pIdx,
+        status: 'open'
+      });
+    }
+
+    // 4. Severe word echoes (6+ letter non-common words repeated within 10 words)
+    const tokens = para.match(/[a-zA-Z’']+/g) ?? [];
+    for (let i = 0; i < tokens.length; i++) {
+      const w = tokens[i].toLowerCase().replace(/[^a-z]/g, '');
+      if (w.length < 6 || STOPWORDS.has(w)) continue;
+      for (let j = i + 1; j < Math.min(tokens.length, i + 10); j++) {
+        const w2 = tokens[j].toLowerCase().replace(/[^a-z]/g, '');
+        if (w === w2) {
+          pushNote({
+            id: `pol-echo-${chapter.id}-${pIdx}-${w}`,
+            chapterId: chapter.id,
+            category: 'Overused Verb',
+            title: `Tight word echo: '${tokens[i]}'`,
+            description: `'${tokens[i]}' repeats within ${j - i} words in paragraph ${pIdx + 1}.`,
+            matchText: tokens[i],
+            paragraphIndex: pIdx,
+            status: 'open'
+          });
+          break;
+        }
+      }
+    }
+
+    // 5. True wall-of-text cadence run (4+ consecutive 25+ word sentences)
+    const sentences = para
+      .split(/(?<=[.!?])\s+/)
+      .map((s) => s.trim())
+      .filter((s) => s.length > 0);
+    const veryLong = sentences.filter((s) => s.split(/\s+/).length >= 25);
+    if (veryLong.length >= 4) {
+      pushNote({
+        id: `pol-cadence-${chapter.id}-${pIdx}`,
+        chapterId: chapter.id,
+        category: 'Cadence & Rhythm',
+        title: 'Dense sentence run',
+        description: `Paragraph ${pIdx + 1} stacks ${veryLong.length} long sentences in a row. Breaking one up may improve flow.`,
+        matchText: veryLong[0].slice(0, 60),
+        paragraphIndex: pIdx,
+        isBracketed: true,
+        status: 'open'
+      });
+    }
+  });
+
+  return notes;
+}
+
+/**
+ * Discovers capitalized proper nouns in the active chapter that are not yet in the Story Bible.
+ */
+export function detectUnlistedProperNouns(book: BookProject, chapter: Chapter): string[] {
+  const knownLower = new Set<string>();
+  for (const ent of book.entities) {
+    knownLower.add(ent.name.toLowerCase());
+    for (const alias of ent.aliases) {
+      knownLower.add(alias.toLowerCase());
+      for (const part of alias.split(/\s+/)) {
+        if (part.length >= 3) knownLower.add(part.toLowerCase());
+      }
+    }
+  }
+  for (const w of book.settings.customDictionary) {
+    knownLower.add(w.toLowerCase());
+  }
+
+  const text = chapter.paragraphs.join(' ');
+  const counts = new Map<string, number>();
+
+  // Only look at mid-sentence capitalized words so sentence-initial words don't trigger noise
+  const midSentenceRe = /(?<![.!?\n“"]\s)\b([A-Z][a-z]{3,})\b/g;
+  for (const m of text.matchAll(midSentenceRe)) {
+    const word = m[1];
+    if (COMMON_ENGLISH_CAPITALIZED.has(word)) continue;
+    if (knownLower.has(word.toLowerCase())) continue;
+    counts.set(word, (counts.get(word) ?? 0) + 1);
+  }
+
+  return Array.from(counts.entries())
+    .sort((a, b) => b[1] - a[1])
+    .slice(0, 3)
+    .map(([word]) => word);
+}

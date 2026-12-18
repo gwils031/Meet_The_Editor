@@ -1,0 +1,25 @@
+# Dependencies & build outputs
+**/node_modules/
+**/dist/
+**/dist-ssr/
+**/release/
+
+# Logs & local environment
+logs/
+*.log
+npm-debug.log*
+.env
+.env.*
+*.local
+
+# OS & Editor files
+.DS_Store
+Thumbs.db
+.vscode/*
+!.vscode/extensions.json
+.idea/
+*.suo
+*.ntvs*
+*.njsproj
+*.sln
+*.sw?

@@ -1,0 +1,523 @@
+import { GoogleGenAI } from '@google/genai';
+import type { AIConfig, AIProvider } from '../types';
+
+export interface AIProgressEvent {
+  stage: 'connecting' | 'thinking' | 'streaming' | 'fallback';
+  model: string;
+  charsReceived?: number;
+  note?: string;
+}
+
+export interface RunAIOptions {
+  /** Optional JSON Schema enforced natively by Gemini Interactions API `response_format`. */
+  jsonSchema?: Record<string, unknown>;
+  /** Thinking depth for Gemini 4 / 3.5 models (defaults to 'medium' for reasoning, 'low' for fast). */
+  thinkingLevel?: 'low' | 'medium';
+  /** Real-time progress updates (thinking, streaming bytes, model fallback). */
+  onProgress?: (event: AIProgressEvent) => void;
+  /** Allows cancelling an in-flight request cleanly. */
+  signal?: AbortSignal;
+}
+
+export const PROVIDER_PRESETS: Record<
+  AIProvider,
+  {
+    label: string;
+    fastModel: string;
+    reasoningModel: string;
+    keyPlaceholder: string;
+    helpUrl: string;
+    helpLabel: string;
+    requiresKey: boolean;
+  }
+> = {
+  gemini: {
+    label: 'Google Gemini (Free Key)',
+    fastModel: 'gemini-3.5-flash-lite',
+    reasoningModel: 'gemini-4-hydrogen',
+    keyPlaceholder: 'AIza…',
+    helpUrl: 'https://aistudio.google.com/apikey',
+    helpLabel: 'Get a free Gemini key (no card)',
+    requiresKey: true
+  },
+  webchat: {
+    label: 'Free Web Chat (Copy & Paste)',
+    fastModel: 'ChatGPT / Claude / Gemini Web',
+    reasoningModel: 'ChatGPT / Claude / Gemini Web',
+    keyPlaceholder: 'No API key required',
+    helpUrl: 'https://gemini.google.com',
+    helpLabel: 'Works with any free AI chat account',
+    requiresKey: false
+  },
+  openai: {
+    label: 'OpenAI (ChatGPT)',
+    fastModel: 'gpt-4o-mini',
+    reasoningModel: 'gpt-4o',
+    keyPlaceholder: 'sk-…',
+    helpUrl: 'https://platform.openai.com/api-keys',
+    helpLabel: 'Get an OpenAI API key',
+    requiresKey: true
+  },
+  anthropic: {
+    label: 'Anthropic Claude',
+    fastModel: 'claude-3-5-haiku-latest',
+    reasoningModel: 'claude-sonnet-4-20250514',
+    keyPlaceholder: 'sk-ant-…',
+    helpUrl: 'https://console.anthropic.com/settings/keys',
+    helpLabel: 'Get a Claude API key',
+    requiresKey: true
+  },
+  ollama: {
+    label: 'Local AI (Ollama / LM Studio)',
+    fastModel: 'llama3.1',
+    reasoningModel: 'llama3.1',
+    keyPlaceholder: 'Optional (leave blank for local Ollama)',
+    helpUrl: 'https://ollama.com',
+    helpLabel: 'Download Ollama for free offline AI',
+    requiresKey: false
+  }
+};
+
+export function isAIConfigured(config: AIConfig): boolean {
+  if (config.provider === 'webchat') return true;
+  if (config.provider === 'ollama') return Boolean(config.baseUrl?.trim());
+  return Boolean(config.apiKey.trim());
+}
+
+function formatFriendlyError(providerLabel: string, err: unknown): Error {
+  const msg = err instanceof Error ? err.message : String(err);
+  if (msg === 'AbortError' || msg.toLowerCase().includes('abort') || msg.toLowerCase().includes('cancelled')) {
+    return new Error('Scan cancelled.');
+  }
+  if (msg.includes('429') || msg.toLowerCase().includes('quota') || msg.toLowerCase().includes('rate')) {
+    return new Error(
+      `${providerLabel} free-tier rate limit reached (429). Wait ~30 seconds and try again.`
+    );
+  }
+  if (
+    msg.includes('401') ||
+    msg.includes('403') ||
+    msg.toLowerCase().includes('api key not valid') ||
+    msg.toLowerCase().includes('api_key_invalid')
+  ) {
+    return new Error(`${providerLabel} rejected the API key. Double-check your key in AI Setup.`);
+  }
+  return new Error(msg.slice(0, 240));
+}
+
+// Quota-aware free-tier pools (matching Google AI Studio free-tier limits:
+// gemini-4-hydrogen: 20 RPD high quality; gemini-3.5-flash-lite & 3.1-flash-lite: 500 RPD each)
+const GEMINI_FREE_FALLBACK_REASONING = [
+  'gemini-4-hydrogen',
+  'gemini-3.5-flash-lite',
+  'gemini-3.1-flash-lite'
+];
+
+const GEMINI_FREE_FALLBACK_FAST = [
+  'gemini-3.5-flash-lite',
+  'gemini-3.1-flash-lite',
+  'gemini-4-hydrogen'
+];
+
+async function streamGeminiInteraction(
+  ai: GoogleGenAI,
+  model: string,
+  thinkingLevel: 'low' | 'medium',
+  systemInstruction: string,
+  userPrompt: string,
+  options?: RunAIOptions
+): Promise<string> {
+  if (options?.signal?.aborted) {
+    throw new Error('Scan cancelled.');
+  }
+
+  options?.onProgress?.({ stage: 'connecting', model });
+
+  const responseFormat = options?.jsonSchema
+    ? {
+        type: 'text' as const,
+        mime_type: 'application/json' as const,
+        schema: options.jsonSchema
+      }
+    : {
+        type: 'text' as const,
+        mime_type: 'application/json' as const
+      };
+
+  // Race against a 60s inactivity/total timeout & optional user AbortSignal
+  const timeoutMs = thinkingLevel === 'medium' ? 75_000 : 45_000;
+  let timer: number | undefined;
+
+  const streamPromise = ai.interactions.create(
+    {
+      model,
+      system_instruction: systemInstruction,
+      input: userPrompt,
+      store: false,
+      stream: true,
+      generation_config: {
+        thinking_level: thinkingLevel,
+        max_output_tokens: 32_768
+      },
+      response_format: responseFormat
+    },
+    options?.signal ? { signal: options.signal } : undefined
+  );
+
+  const timeoutPromise = new Promise<never>((_, reject) => {
+    timer = window.setTimeout(() => {
+      reject(new Error(`Gemini (${model}) timed out after ${Math.round(timeoutMs / 1000)}s.`));
+    }, timeoutMs);
+  });
+
+  try {
+    const stream = await Promise.race([streamPromise, timeoutPromise]);
+    let collected = '';
+    let lastProgressAt = 0;
+
+    for await (const event of stream) {
+      if (options?.signal?.aborted) {
+        throw new Error('Scan cancelled.');
+      }
+      if (event.event_type === 'step.start') {
+        const stepType = (event as { step?: { type?: string } }).step?.type;
+        if (stepType === 'thought') {
+          options?.onProgress?.({ stage: 'thinking', model });
+        } else if (stepType === 'model_output') {
+          options?.onProgress?.({ stage: 'streaming', model, charsReceived: collected.length });
+        }
+      } else if (event.event_type === 'step.delta') {
+        const delta = (event as { delta?: { type?: string; text?: string } }).delta;
+        if (delta?.type === 'text' && typeof delta.text === 'string') {
+          collected += delta.text;
+          const now = Date.now();
+          if (now - lastProgressAt > 180) {
+            lastProgressAt = now;
+            options?.onProgress?.({ stage: 'streaming', model, charsReceived: collected.length });
+          }
+        } else if (delta?.type === 'thought_summary') {
+          options?.onProgress?.({ stage: 'thinking', model });
+        }
+      } else if (event.event_type === 'interaction.completed') {
+        const outputText = (event as { interaction?: { output_text?: string } }).interaction
+          ?.output_text;
+        if (!collected && outputText) {
+          collected = outputText;
+        }
+      }
+    }
+
+    if (!collected.trim()) {
+      throw new Error(`Gemini (${model}) returned an empty response.`);
+    }
+    return collected;
+  } finally {
+    if (timer !== undefined) window.clearTimeout(timer);
+  }
+}
+
+async function callGeminiWithFallback(
+  apiKey: string,
+  preferredModel: string,
+  tier: 'fast' | 'reasoning',
+  systemInstruction: string,
+  userPrompt: string,
+  options?: RunAIOptions
+): Promise<string> {
+  const ai = new GoogleGenAI({ apiKey });
+  const fallbackPool =
+    tier === 'fast' ? GEMINI_FREE_FALLBACK_FAST : GEMINI_FREE_FALLBACK_REASONING;
+  const candidateModels = Array.from(new Set([preferredModel, ...fallbackPool].filter(Boolean)));
+  const thinkingLevel = options?.thinkingLevel ?? (tier === 'fast' ? 'low' : 'medium');
+
+  let lastErr: unknown = null;
+
+  for (let i = 0; i < candidateModels.length; i++) {
+    const model = candidateModels[i];
+    try {
+      return await streamGeminiInteraction(
+        ai,
+        model,
+        thinkingLevel,
+        systemInstruction,
+        userPrompt,
+        options
+      );
+    } catch (err) {
+      lastErr = err;
+      const msg = err instanceof Error ? err.message : String(err);
+      if (options?.signal?.aborted || msg === 'Scan cancelled.') {
+        throw new Error('Scan cancelled.');
+      }
+      // Bad API key: stop immediately
+      if (
+        msg.includes('401') ||
+        msg.includes('403') ||
+        msg.toLowerCase().includes('api key not valid') ||
+        msg.toLowerCase().includes('api_key_invalid')
+      ) {
+        throw formatFriendlyError('Google Gemini', err);
+      }
+
+      const nextModel = candidateModels[i + 1];
+      if (nextModel) {
+        console.warn(`[Folio AI] ${model} failed (${msg}), falling back to ${nextModel}`);
+        options?.onProgress?.({
+          stage: 'fallback',
+          model: nextModel,
+          note: `${model} busy/unavailable — switching to ${nextModel}…`
+        });
+      }
+    }
+  }
+
+  throw formatFriendlyError('Google Gemini', lastErr ?? new Error('Gemini returned an empty response.'));
+}
+
+/**
+ * Unified text completion across Gemini (v1 Interactions API + streaming + JSON Schema),
+ * OpenAI, Anthropic Claude, and Local OpenAI-compatible (Ollama).
+ */
+export async function runAIText(
+  config: AIConfig,
+  tier: 'fast' | 'reasoning',
+  systemInstruction: string,
+  userPrompt: string,
+  options?: RunAIOptions
+): Promise<string> {
+  const model = tier === 'fast' ? config.fastModel : config.reasoningModel;
+
+  if (config.provider === 'gemini') {
+    return callGeminiWithFallback(
+      config.apiKey.trim(),
+      model,
+      tier,
+      systemInstruction,
+      userPrompt,
+      options
+    );
+  }
+
+  if (config.provider === 'openai' || config.provider === 'ollama') {
+    const endpoint =
+      config.provider === 'ollama'
+        ? `${(config.baseUrl || 'http://localhost:11434/v1').replace(/\/$/, '')}/chat/completions`
+        : 'https://api.openai.com/v1/chat/completions';
+
+    const headers: Record<string, string> = {
+      'Content-Type': 'application/json'
+    };
+    if (config.apiKey.trim()) {
+      headers.Authorization = `Bearer ${config.apiKey.trim()}`;
+    }
+
+    const controller = new AbortController();
+    const onExternalAbort = () => controller.abort();
+    options?.signal?.addEventListener('abort', onExternalAbort, { once: true });
+    const timer = window.setTimeout(() => controller.abort(), 75_000);
+    try {
+      options?.onProgress?.({ stage: 'connecting', model });
+      const res = await fetch(endpoint, {
+        method: 'POST',
+        headers,
+        signal: controller.signal,
+        body: JSON.stringify({
+          model,
+          temperature: 0.2,
+          messages: [
+            { role: 'system', content: systemInstruction },
+            { role: 'user', content: userPrompt }
+          ]
+        })
+      });
+
+      if (!res.ok) {
+        const errText = await res.text().catch(() => '');
+        throw new Error(
+          `${PROVIDER_PRESETS[config.provider].label} error (${res.status}): ${errText.slice(0, 140)}`
+        );
+      }
+
+      const data = (await res.json()) as {
+        choices?: Array<{ message?: { content?: string } }>;
+      };
+      return data.choices?.[0]?.message?.content ?? '';
+    } finally {
+      window.clearTimeout(timer);
+      options?.signal?.removeEventListener('abort', onExternalAbort);
+    }
+  }
+
+  // Anthropic Claude
+  const controller = new AbortController();
+  const onExternalAbort = () => controller.abort();
+  options?.signal?.addEventListener('abort', onExternalAbort, { once: true });
+  const timer = window.setTimeout(() => controller.abort(), 75_000);
+  try {
+    options?.onProgress?.({ stage: 'connecting', model });
+    const res = await fetch('https://api.anthropic.com/v1/messages', {
+      method: 'POST',
+      signal: controller.signal,
+      headers: {
+        'Content-Type': 'application/json',
+        'x-api-key': config.apiKey.trim(),
+        'anthropic-version': '2023-06-01',
+        'anthropic-dangerous-direct-browser-access': 'true'
+      },
+      body: JSON.stringify({
+        model,
+        max_tokens: 8192,
+        system: systemInstruction,
+        messages: [{ role: 'user', content: userPrompt }]
+      })
+    });
+
+    if (!res.ok) {
+      const errText = await res.text().catch(() => '');
+      throw new Error(`Claude error (${res.status}): ${errText.slice(0, 140)}`);
+    }
+
+    const data = (await res.json()) as {
+      content?: Array<{ type: string; text?: string }>;
+    };
+    return (data.content ?? [])
+      .filter((c) => c.type === 'text' && c.text)
+      .map((c) => c.text)
+      .join('\n');
+  } finally {
+    window.clearTimeout(timer);
+    options?.signal?.removeEventListener('abort', onExternalAbort);
+  }
+}
+
+/**
+ * Calibrated second-pass continuity verifier powered by `gemini-decision-2` (v1beta).
+ * Evaluates each candidate conflict with 0 output tokens (10,000 RPD free) to filter out
+ * intentional plot twists, surreal/supernatural shifts, and narrator-acknowledged changes.
+ * Fails open safely if the user is not on Gemini or if the Decisions API is unavailable.
+ */
+export interface ContinuityCandidateForVerification {
+  id: string;
+  bookType: 'fiction' | 'nonfiction';
+  genre: string;
+  worldNotes?: string;
+  earlierChapterNumber: number;
+  earlierExcerpt: string;
+  earlierPhrase: string;
+  chapterNumber: number;
+  currentExcerpt: string;
+  currentPhrase: string;
+  summary: string;
+}
+
+export async function verifyContinuityWithDecision2(
+  config: AIConfig,
+  candidates: ContinuityCandidateForVerification[],
+  options?: Pick<RunAIOptions, 'onProgress' | 'signal'>
+): Promise<Set<string>> {
+  const accepted = new Set(candidates.map((c) => c.id));
+  if (config.provider !== 'gemini' || !config.apiKey.trim() || candidates.length === 0) {
+    return accepted;
+  }
+
+  try {
+    options?.onProgress?.({
+      stage: 'thinking',
+      model: 'gemini-decision-2',
+      note: `Verifying ${candidates.length} candidate${candidates.length === 1 ? '' : 's'} (gemini-decision-2)`
+    });
+
+    const ai = new GoogleGenAI({ apiKey: config.apiKey.trim(), apiVersion: 'v1beta' });
+    const results = await Promise.all(
+      candidates.map(async (c) => {
+        if (options?.signal?.aborted) return { id: c.id, keep: true };
+        const contextNote = c.worldNotes?.trim() ? `\nAuthor's Context/Rules: ${c.worldNotes.trim()}` : '';
+        const input = `Manuscript Type: ${c.bookType} (${c.genre})${contextNote}
+
+Earlier Passage (Chapter ${c.earlierChapterNumber}):
+"${c.earlierExcerpt}"
+Flagged Earlier Phrase: "${c.earlierPhrase}"
+
+Later Passage (Chapter ${c.chapterNumber}):
+"${c.currentExcerpt}"
+Flagged Later Phrase: "${c.currentPhrase}"
+
+Editor's Proposed Issue:
+${c.summary}`;
+
+        try {
+          const decision = await ai.decisions.create({
+            model: 'gemini-decision-2',
+            input,
+            questions: {
+              genuine_contradiction: {
+                type: 'noul',
+                instructions:
+                  'Do these two passages genuinely contradict each other in fact, detail, date, number, physical trait, or logic?'
+              },
+              unintentional_error: {
+                type: 'noul',
+                instructions:
+                  'Is this discrepancy likely an UNINTENTIONAL authorial slip/error rather than an intentional plot twist, supernatural/sci-fi event, normal passage of time, or a change that the narrator/character explicitly notices and comments on?'
+              }
+            }
+          });
+
+          const q1 = decision.answers?.genuine_contradiction;
+          const q2 = decision.answers?.unintentional_error;
+          const pGenuine = q1?.type === 'noul' ? q1.noul : 1;
+          const pUnintentional = q2?.type === 'noul' ? q2.noul : 1;
+
+          // Keep only candidates that are both a genuine contradiction and likely unintentional
+          return { id: c.id, keep: pGenuine >= 0.55 && pUnintentional >= 0.48 };
+        } catch {
+          // Fail open on individual decision error
+          return { id: c.id, keep: true };
+        }
+      })
+    );
+
+    accepted.clear();
+    for (const r of results) {
+      if (r.keep) accepted.add(r.id);
+    }
+    return accepted;
+  } catch (err) {
+    console.warn('[Folio AI] gemini-decision-2 verification skipped:', err);
+    return accepted;
+  }
+}
+
+/**
+ * Lightweight 5-token ping to confirm the user's API key / local endpoint works.
+ */
+export async function testAIConnection(config: AIConfig): Promise<{ ok: boolean; message: string }> {
+  try {
+    const reply = await runAIText(
+      config,
+      'fast',
+      'Respond with valid JSON: {"status":"OK"}',
+      'Connection check.',
+      {
+        thinkingLevel: 'low',
+        jsonSchema: {
+          type: 'object',
+          properties: { status: { type: 'string' } },
+          required: ['status']
+        }
+      }
+    );
+    if (reply.trim().length > 0) {
+      return {
+        ok: true,
+        message: `Connected to ${PROVIDER_PRESETS[config.provider].label}`
+      };
+    }
+    return { ok: false, message: 'Connected, but received an empty response.' };
+  } catch (err) {
+    return {
+      ok: false,
+      message: err instanceof Error ? err.message : 'Connection failed. Check your key or endpoint.'
+    };
+  }
+}

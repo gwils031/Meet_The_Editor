@@ -1,0 +1,183 @@
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+
+:root {
+  --bg-canvas: #FBF9F5;
+  --bg-sidebar: #F4F0E8;
+  --bg-card: #FFFFFF;
+  --bg-subtle: #EDE8DD;
+  --hover: rgba(31, 28, 24, 0.045);
+  --border-hairline: rgba(31, 28, 24, 0.09);
+  --border-strong: rgba(31, 28, 24, 0.16);
+
+  --ink-primary: #1F1C18;
+  --ink-secondary: #635D53;
+  --ink-muted: #938C80;
+
+  /* Continuity — Warm Amber */
+  --amber-ink: #9E5E12;
+  --amber-accent: #C97D20;
+  --amber-tint: #F7ECDA;
+  --amber-border: rgba(201, 125, 32, 0.32);
+
+  /* Conflict — Terracotta */
+  --terra-ink: #A83E26;
+  --terra-accent: #C45238;
+  --terra-tint: #F9EAE5;
+  --terra-border: rgba(196, 82, 56, 0.3);
+
+  /* Mechanics — Maritime Slate */
+  --slate-ink: #34526B;
+  --slate-accent: #476C8A;
+  --slate-tint: #E9F0F5;
+  --slate-sidebar: #EFF3F6;
+  --slate-border: rgba(71, 108, 138, 0.28);
+
+  /* Polish — Honey Ochre */
+  --ochre-ink: #8E5B16;
+  --ochre-accent: #BE802A;
+  --ochre-tint: #F6ECD9;
+  --ochre-sidebar: #F6F1E6;
+  --ochre-border: rgba(190, 128, 42, 0.3);
+
+  /* Resolved — Sage */
+  --sage-ink: #355D42;
+  --sage-accent: #4D7C5C;
+  --sage-tint: #E7F0E9;
+  --sage-border: rgba(77, 124, 92, 0.28);
+
+  --shadow-popover: 0 12px 32px rgba(24, 20, 14, 0.11), 0 1px 3px rgba(24, 20, 14, 0.06);
+  --shadow-book: 0 10px 24px -6px rgba(28, 23, 16, 0.16), 0 2px 6px rgba(28, 23, 16, 0.07);
+}
+
+.dark {
+  --bg-canvas: #191815;
+  --bg-sidebar: #1F1E1A;
+  --bg-card: #24221E;
+  --bg-subtle: #2C2924;
+  --hover: rgba(242, 236, 224, 0.06);
+  --border-hairline: rgba(242, 236, 224, 0.09);
+  --border-strong: rgba(242, 236, 224, 0.16);
+
+  --ink-primary: #EAE4D7;
+  --ink-secondary: #9F988B;
+  --ink-muted: #706A5F;
+
+  --amber-ink: #E5A54B;
+  --amber-accent: #D69135;
+  --amber-tint: rgba(214, 145, 53, 0.14);
+  --amber-border: rgba(214, 145, 53, 0.32);
+
+  --terra-ink: #E88268;
+  --terra-accent: #D46A4F;
+  --terra-tint: rgba(212, 106, 79, 0.15);
+  --terra-border: rgba(212, 106, 79, 0.32);
+
+  --slate-ink: #8DB6D8;
+  --slate-accent: #6C9AC0;
+  --slate-tint: rgba(108, 154, 192, 0.14);
+  --slate-sidebar: #1C2228;
+  --slate-border: rgba(108, 154, 192, 0.3);
+
+  --ochre-ink: #E3AC5B;
+  --ochre-accent: #CE923C;
+  --ochre-tint: rgba(206, 146, 60, 0.14);
+  --ochre-sidebar: #23201A;
+  --ochre-border: rgba(206, 146, 60, 0.3);
+
+  --sage-ink: #88C097;
+  --sage-accent: #6AA37A;
+  --sage-tint: rgba(106, 163, 122, 0.14);
+  --sage-border: rgba(106, 163, 122, 0.3);
+
+  --shadow-popover: 0 18px 40px rgba(0, 0, 0, 0.5), 0 1px 3px rgba(0, 0, 0, 0.3);
+  --shadow-book: 0 14px 28px -6px rgba(0, 0, 0, 0.55), 0 2px 6px rgba(0, 0, 0, 0.35);
+}
+
+* {
+  box-sizing: border-box;
+}
+
+body {
+  margin: 0;
+  background-color: var(--bg-canvas);
+  color: var(--ink-primary);
+  font-family: 'Inter Variable', 'Inter', -apple-system, BlinkMacSystemFont, sans-serif;
+  font-feature-settings: 'cv02', 'cv03', 'cv04', 'cv11';
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+.font-serif-book {
+  font-family: 'Newsreader Variable', 'Newsreader', Georgia, Cambria, serif;
+  font-optical-sizing: auto;
+}
+
+.font-mono-meta {
+  font-family: 'JetBrains Mono', ui-monospace, monospace;
+  font-variant-numeric: tabular-nums;
+}
+
+.underline-continuity {
+  text-decoration: underline;
+  text-decoration-color: var(--amber-accent);
+  text-decoration-thickness: 1.5px;
+  text-underline-offset: 4px;
+  cursor: pointer;
+  border-radius: 2px;
+  transition: background-color 140ms ease;
+}
+.underline-continuity:hover,
+.underline-continuity.active {
+  background-color: var(--amber-tint);
+}
+
+.underline-mechanics {
+  text-decoration: underline;
+  text-decoration-style: dashed;
+  text-decoration-color: var(--slate-accent);
+  text-decoration-thickness: 1.5px;
+  text-underline-offset: 4px;
+  cursor: pointer;
+  border-radius: 2px;
+  transition: background-color 140ms ease;
+}
+.underline-mechanics:hover,
+.underline-mechanics.active {
+  background-color: var(--slate-tint);
+}
+
+.underline-polish {
+  text-decoration: underline;
+  text-decoration-style: wavy;
+  text-decoration-color: var(--ochre-accent);
+  text-decoration-thickness: 1.25px;
+  text-underline-offset: 4px;
+  cursor: pointer;
+  border-radius: 2px;
+  transition: background-color 140ms ease;
+}
+.underline-polish:hover,
+.underline-polish.active {
+  background-color: var(--ochre-tint);
+}
+
+.highlight-conflict {
+  background-color: var(--terra-tint);
+  border-bottom: 1.5px solid var(--terra-accent);
+  padding: 0 3px;
+  border-radius: 2px;
+  color: var(--terra-ink);
+}
+
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+::-webkit-scrollbar-thumb {
+  background: var(--border-strong);
+  border-radius: 999px;
+}

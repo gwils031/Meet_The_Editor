@@ -136,7 +136,10 @@ export function StoryBibleView({
   };
 
   return (
-    <div className="flex-1 overflow-y-auto px-8 md:px-14 py-10 bg-[var(--bg-canvas)]">
+    <div
+      data-tour-feature="story-bible-panel"
+      className="flex-1 overflow-y-auto px-8 md:px-14 py-10 bg-[var(--bg-canvas)]"
+    >
       <input
         ref={imageInputRef}
         type="file"

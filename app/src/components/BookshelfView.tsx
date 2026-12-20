@@ -1,4 +1,4 @@
-import { FileUp, KeyRound, Moon, MoreHorizontal, Plus, Sun, UploadCloud } from 'lucide-react';
+import { Compass, FileUp, KeyRound, Moon, MoreHorizontal, Plus, Sun, UploadCloud } from 'lucide-react';
 import { useRef, useState } from 'react';
 import { SUPPORTED_IMPORT_ACCEPT } from '../engine/manuscriptImport';
 import type { BookProject } from '../types';
@@ -10,6 +10,7 @@ interface BookshelfViewProps {
   isImporting: boolean;
   onToggleTheme: () => void;
   onOpenAISetup: () => void;
+  onStartTour: () => void;
   onOpenBook: (bookId: string) => void;
   onCreateBook: () => void;
   onImportFile: (file: File) => void;
@@ -60,6 +61,7 @@ export function BookshelfView({
   isImporting,
   onToggleTheme,
   onOpenAISetup,
+  onStartTour,
   onOpenBook,
   onCreateBook,
   onImportFile,
@@ -161,6 +163,16 @@ export function BookshelfView({
         <div className="flex items-center gap-1.5">
           <button
             type="button"
+            onClick={onStartTour}
+            title="Start guided walkthrough"
+            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md text-xs font-medium text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] hover:bg-[var(--hover)] transition-colors cursor-pointer"
+          >
+            <Compass className="w-3.5 h-3.5" />
+            <span>Tour</span>
+          </button>
+          <button
+            type="button"
+            data-tour="bookshelf-ai-setup"
             onClick={onOpenAISetup}
             className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-medium text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] hover:bg-[var(--hover)] transition-colors cursor-pointer"
           >
@@ -172,6 +184,7 @@ export function BookshelfView({
           </button>
           <button
             type="button"
+            data-tour="bookshelf-import"
             disabled={isImporting}
             onClick={() => fileInputRef.current?.click()}
             className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-medium text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] hover:bg-[var(--hover)] transition-colors cursor-pointer disabled:opacity-50"
@@ -181,6 +194,7 @@ export function BookshelfView({
           </button>
           <button
             type="button"
+            data-tour="bookshelf-new-book"
             onClick={onCreateBook}
             className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-medium bg-[var(--ink-primary)] text-[var(--bg-canvas)] hover:opacity-90 transition-opacity cursor-pointer"
           >
@@ -244,7 +258,7 @@ export function BookshelfView({
         ) : (
           /* Physical Cloth-Bound Book Grid */
           <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-x-8 gap-y-10">
-            {books.map((book) => {
+            {books.map((book, idx) => {
               const cloth = CLOTH_COVERS[book.coverTone];
               const openConflicts = book.conflicts.filter((c) => c.status === 'open').length;
               const isMenuOpen = menuBookId === book.id;
@@ -254,6 +268,7 @@ export function BookshelfView({
                 <div key={book.id} className="group relative flex flex-col">
                   <button
                     type="button"
+                    data-tour={idx === 0 ? 'bookshelf-first-book' : undefined}
                     onClick={() => onOpenBook(book.id)}
                     className={`relative w-full aspect-[3/4] rounded-[4px] rounded-l-[2px] ${cloth.surface} shadow-[var(--shadow-book)] group-hover:-translate-y-1 transition-transform duration-200 overflow-hidden flex flex-col justify-between p-5 pl-7 text-left cursor-pointer focus:outline-none`}
                   >

@@ -8,7 +8,7 @@ interface AISetupModalProps {
   onSave: (next: AIConfig) => void;
   onExportBackup: () => void;
   onImportBackup: (file: File) => void;
-  onReplayOnboarding: () => void;
+  onReplayTour: () => void;
   onClose: () => void;
 }
 
@@ -17,7 +17,7 @@ export function AISetupModal({
   onSave,
   onExportBackup,
   onImportBackup,
-  onReplayOnboarding,
+  onReplayTour,
   onClose
 }: AISetupModalProps) {
   const [draft, setDraft] = useState<AIConfig>(config);
@@ -59,6 +59,7 @@ export function AISetupModal({
       onClick={onClose}
     >
       <div
+        data-tour-feature="ai-setup-modal"
         className="w-full max-w-lg rounded-xl border border-[var(--border-strong)] bg-[var(--bg-card)] shadow-[var(--shadow-popover)] overflow-hidden"
         onClick={(e) => e.stopPropagation()}
       >
@@ -270,11 +271,11 @@ export function AISetupModal({
               type="button"
               onClick={() => {
                 onClose();
-                onReplayOnboarding();
+                onReplayTour();
               }}
               className="text-[var(--amber-ink)] hover:underline shrink-0 cursor-pointer"
             >
-              Run setup guide
+              Replay guided tour
             </button>
           </div>
 

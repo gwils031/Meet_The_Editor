@@ -374,6 +374,7 @@ export function WriteView({
             <div className="flex items-center gap-1">
               <button
                 type="button"
+                data-tour="write-find"
                 onClick={() => setShowFindBar((v) => !v)}
                 title="Find & Replace"
                 className={`p-1.5 rounded cursor-pointer transition-colors ${
@@ -386,6 +387,7 @@ export function WriteView({
               </button>
               <button
                 type="button"
+                data-tour="write-snapshots"
                 onClick={() => setShowSnapshots((v) => !v)}
                 title="Draft Snapshots"
                 className={`inline-flex items-center gap-1 px-1.5 py-1 rounded text-xs cursor-pointer transition-colors ${
@@ -401,6 +403,7 @@ export function WriteView({
               </button>
               <button
                 type="button"
+                data-tour="write-read-aloud"
                 onClick={onToggleReadAloud}
                 title="Read Aloud"
                 className={`p-1.5 rounded cursor-pointer transition-colors ${
@@ -414,6 +417,7 @@ export function WriteView({
               <span className="w-px h-3.5 bg-[var(--border-hairline)] mx-1" />
               <button
                 type="button"
+                data-tour="write-reference"
                 onClick={onToggleSceneCast}
                 title="Reference Characters, Locations & Items without leaving Write Mode"
                 className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded text-xs font-medium whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
@@ -453,7 +457,10 @@ export function WriteView({
 
         {/* Find & Replace Strip (Chapter OR Whole Book) */}
         {showFindBar ? (
-          <div className="px-6 py-2 border-b border-[var(--border-hairline)] bg-[var(--bg-sidebar)]/60 flex flex-wrap items-center gap-2 text-xs">
+          <div
+            data-tour-feature="write-find-bar"
+            className="px-6 py-2 border-b border-[var(--border-hairline)] bg-[var(--bg-sidebar)]/60 flex flex-wrap items-center gap-2 text-xs"
+          >
             <input
               type="text"
               value={findQuery}
@@ -511,7 +518,10 @@ export function WriteView({
 
         {/* Draft Snapshots Tray */}
         {showSnapshots ? (
-          <div className="px-6 py-3 border-b border-[var(--border-hairline)] bg-[var(--bg-sidebar)]/60 text-xs space-y-2.5">
+          <div
+            data-tour-feature="write-snapshots-panel"
+            className="px-6 py-3 border-b border-[var(--border-hairline)] bg-[var(--bg-sidebar)]/60 text-xs space-y-2.5"
+          >
             <div className="flex items-center justify-between">
               <span className="text-[11px] font-semibold uppercase tracking-[0.12em] text-[var(--ink-secondary)]">
                 Chapter {chapter.number} Snapshots
@@ -633,7 +643,10 @@ export function WriteView({
 
       {/* Inline Story Bible Reference Drawer (Characters, Locations, Items without leaving Write Mode) */}
       {showSceneCast && !isFocusMode ? (
-        <aside className="w-80 border-l border-[var(--border-hairline)] bg-[var(--bg-sidebar)]/55 flex flex-col shrink-0 overflow-hidden">
+        <aside
+          data-tour-feature="write-reference-panel"
+          className="w-80 border-l border-[var(--border-hairline)] bg-[var(--bg-sidebar)]/55 flex flex-col shrink-0 overflow-hidden"
+        >
           <div className="h-10 px-4 border-b border-[var(--border-hairline)] flex items-center justify-between shrink-0">
             <span className="text-[11px] font-semibold uppercase tracking-[0.12em] text-[var(--ink-secondary)]">
               Reference

@@ -120,7 +120,10 @@ export function EditorialReviewView({
 
   if (!review) {
     return (
-      <div className="flex-1 overflow-y-auto px-8 md:px-14 py-10 bg-[var(--bg-canvas)]">
+      <div
+        data-tour-feature="editorial-letter-panel"
+        className="flex-1 overflow-y-auto px-8 md:px-14 py-10 bg-[var(--bg-canvas)]"
+      >
         <div className="max-w-2xl mx-auto pt-10">
           <p className="text-[11px] uppercase tracking-[0.14em] text-[var(--ink-muted)] mb-1.5">
             Developmental Edit
@@ -137,6 +140,7 @@ export function EditorialReviewView({
           <div className="border-t border-[var(--border-hairline)] pt-6 flex flex-wrap items-center gap-4">
             <button
               type="button"
+              data-tour="review-run-letter"
               disabled={isRunning}
               onClick={onRunReview}
               className="inline-flex items-center gap-2 px-4 py-2 rounded-md bg-[var(--ink-primary)] text-[var(--bg-canvas)] text-xs font-medium hover:opacity-90 disabled:opacity-50 cursor-pointer"
@@ -182,7 +186,10 @@ export function EditorialReviewView({
   };
 
   return (
-    <div className="flex-1 overflow-y-auto px-8 md:px-14 py-10 bg-[var(--bg-canvas)]">
+    <div
+      data-tour-feature="editorial-letter-panel"
+      className="flex-1 overflow-y-auto px-8 md:px-14 py-10 bg-[var(--bg-canvas)]"
+    >
       <div className="max-w-3xl mx-auto">
         {/* Letter Header */}
         <div className="flex flex-wrap items-end justify-between gap-4 pb-6 border-b border-[var(--border-hairline)]">
@@ -226,6 +233,7 @@ export function EditorialReviewView({
             </button>
             <button
               type="button"
+              data-tour="review-run-letter"
               disabled={isRunning}
               onClick={onRunReview}
               className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md border border-[var(--border-strong)] bg-[var(--bg-card)] text-xs font-medium text-[var(--ink-primary)] hover:bg-[var(--hover)] disabled:opacity-50 cursor-pointer"

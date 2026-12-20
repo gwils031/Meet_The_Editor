@@ -7,7 +7,7 @@ const THEME_KEY = 'folio.theme.v1';
 const DISMISSED_KEY = 'folio.dismissed.v2';
 const AI_CONFIG_KEY = 'folio.aiConfig.v1';
 const LEGACY_GEMINI_KEY = 'folio.geminiKey.v1';
-const ONBOARDING_KEY = 'folio.onboardingDone.v1';
+const TOUR_KEY = 'folio.tourDone.v1';
 
 export const DEFAULT_AI_CONFIG: AIConfig = {
   provider: 'gemini',
@@ -142,20 +142,20 @@ export function saveAIConfig(config: AIConfig): void {
   }
 }
 
-export function loadOnboardingDone(): boolean {
+export function loadTourDone(): boolean {
   try {
-    return window.localStorage.getItem(ONBOARDING_KEY) === 'true';
+    return window.localStorage.getItem(TOUR_KEY) === 'true';
   } catch {
     return false;
   }
 }
 
-export function saveOnboardingDone(done: boolean): void {
+export function saveTourDone(done: boolean): void {
   try {
     if (done) {
-      window.localStorage.setItem(ONBOARDING_KEY, 'true');
+      window.localStorage.setItem(TOUR_KEY, 'true');
     } else {
-      window.localStorage.removeItem(ONBOARDING_KEY);
+      window.localStorage.removeItem(TOUR_KEY);
     }
   } catch {
     // Ignore

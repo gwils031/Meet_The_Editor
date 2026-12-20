@@ -6,6 +6,7 @@ import {
   Check,
   ChevronLeft,
   ChevronRight,
+  Compass,
   Download,
   Moon,
   PanelRight,
@@ -26,7 +27,7 @@ import { BookshelfView } from './components/BookshelfView';
 import { ContinuityResolverView } from './components/ContinuityResolverView';
 import { EditorialReviewView } from './components/EditorialReviewView';
 import { ExportModal } from './components/ExportModal';
-import { OnboardingFlow } from './components/OnboardingFlow';
+import { InteractiveWalkthrough, type WalkthroughStep } from './components/InteractiveWalkthrough';
 import { SettingsView } from './components/SettingsView';
 import { StoryBibleView } from './components/StoryBibleView';
 import { WebChatBridgeModal } from './components/WebChatBridgeModal';
@@ -68,13 +69,13 @@ import {
   loadBooks,
   loadBooksAsync,
   loadDismissedKeys,
-  loadOnboardingDone,
   loadTheme,
+  loadTourDone,
   saveAIConfig,
   saveBooksAsync,
   saveDismissedKeys,
-  saveOnboardingDone,
-  saveTheme
+  saveTheme,
+  saveTourDone
 } from './engine/storage';
 import type {
   AIConfig,
@@ -111,9 +112,8 @@ export default function App() {
     }
     return loaded;
   });
-  const [showOnboarding, setShowOnboarding] = useState<boolean>(
-    () => !isAIConfigured(loadAIConfig()) && !loadOnboardingDone()
-  );
+  const [showTour, setShowTour] = useState<boolean>(() => !loadTourDone());
+  const [tourStepIndex, setTourStepIndex] = useState<number>(0);
   const [aiBusy, setAiBusy] = useState<
     'full' | 'bible' | 'continuity' | 'plot' | 'polish' | 'review' | null
   >(null);
@@ -415,6 +415,10 @@ export default function App() {
       setMode('write');
       setResolvingConflictId(null);
       setScreen('workspace');
+      // If user uploaded their first manuscript during the onboarding tour, advance straight to the Write desk step
+      if (showTour && tourStepIndex === 1) {
+        setTourStepIndex(3);
+      }
       showToast(
         `Imported "${imported.title}" (${imported.chapters.length} ch., ${imported.wordCount.toLocaleString()} words)`
       );
@@ -1220,35 +1224,409 @@ export default function App() {
     }
   };
 
-  const handleCompleteOnboarding = (nextConfig: AIConfig, skippedAI: boolean) => {
-    setAIConfig(nextConfig);
-    saveAIConfig(nextConfig);
-    saveOnboardingDone(true);
-    setShowOnboarding(false);
-    showToast(
-      !skippedAI && isAIConfigured(nextConfig)
-        ? `Connected to ${PROVIDER_PRESETS[nextConfig.provider].label}`
-        : 'Ready to write — add an AI key anytime in AI Setup'
-    );
+  const tourActionsRef = useRef({
+    goBookshelf: () => {},
+    openAISetup: () => {},
+    closeAISetup: () => {},
+    ensureWorkspaceChapter: () => {},
+    toggleReference: () => {},
+    openStoryBible: (_cat: 'characters' | 'locations' | 'items-lore') => {},
+    openSettings: () => {},
+    openReviewLetter: () => {},
+    openReviewContinuity: () => {},
+    openGrammar: () => {},
+    toggleTheme: () => {},
+    returnToWrite: () => {}
+  });
+
+  tourActionsRef.current = {
+    goBookshelf: () => {
+      stopSpeech();
+      setShowAISetupModal(false);
+      setResolvingConflictId(null);
+      setScreen('bookshelf');
+    },
+    openAISetup: () => {
+      setShowAISetupModal(true);
+    },
+    closeAISetup: () => {
+      setShowAISetupModal(false);
+    },
+    ensureWorkspaceChapter: () => {
+      setIsFocusMode(false);
+      setShowSceneCast(false);
+      setResolvingConflictId(null);
+      if (books.length === 0) {
+        handleCreateBook();
+        return;
+      }
+      const targetBook = activeBook ?? books[0];
+      if (targetBook) {
+        setActiveBookId(targetBook.id);
+        const targetCh =
+          targetBook.chapters.find((c) => c.id === activeChapterId) ?? targetBook.chapters[0];
+        if (targetCh) {
+          setActiveChapterId(targetCh.id);
+          setLeftSection({ type: 'chapter', chapterId: targetCh.id });
+        }
+        setMode('write');
+        setScreen('workspace');
+      }
+    },
+    toggleReference: () => {
+      setShowSceneCast(true);
+    },
+    openStoryBible: (cat) => {
+      setIsFocusMode(false);
+      setResolvingConflictId(null);
+      setLeftSection({ type: 'story-bible', category: cat });
+      setSelectedEntityId(null);
+    },
+    openSettings: () => {
+      setIsFocusMode(false);
+      setResolvingConflictId(null);
+      setLeftSection({ type: 'settings' });
+    },
+    openReviewLetter: () => {
+      setIsFocusMode(false);
+      setResolvingConflictId(null);
+      if (activeChapter) {
+        setLeftSection({ type: 'chapter', chapterId: activeChapter.id });
+      }
+      setMode('review');
+      setReviewSubTab('letter');
+    },
+    openReviewContinuity: () => {
+      setIsFocusMode(false);
+      setResolvingConflictId(null);
+      if (activeChapter) {
+        setLeftSection({ type: 'chapter', chapterId: activeChapter.id });
+      }
+      setMode('review');
+      setReviewSubTab('continuity');
+    },
+    openGrammar: () => {
+      setIsFocusMode(false);
+      setResolvingConflictId(null);
+      if (activeChapter) {
+        setLeftSection({ type: 'chapter', chapterId: activeChapter.id });
+      }
+      setMode('grammar');
+    },
+    toggleTheme: () => {
+      setIsDark((d) => !d);
+    },
+    returnToWrite: () => {
+      setIsFocusMode(false);
+      setResolvingConflictId(null);
+      if (activeChapter) {
+        setLeftSection({ type: 'chapter', chapterId: activeChapter.id });
+      }
+      setMode('write');
+    }
   };
 
-  if (showOnboarding) {
-    return (
-      <OnboardingFlow
-        initialConfig={aiConfig}
-        isDark={isDark}
-        onToggleTheme={() => setIsDark((d) => !d)}
-        onComplete={handleCompleteOnboarding}
-        onImportFirstDocx={(file, nextConfig) => {
-          setAIConfig(nextConfig);
-          saveAIConfig(nextConfig);
-          saveOnboardingDone(true);
-          setShowOnboarding(false);
-          void handleImportDocx(file);
-        }}
-      />
-    );
-  }
+  const walkthroughSteps = useMemo<WalkthroughStep[]>(
+    () => [
+      // --- LIBRARY: AI KEYS & FIRST MANUSCRIPT (Beret: normal, friendly) ---
+      {
+        id: 'bookshelf-ai',
+        character: 'beret',
+        selector: '[data-tour="bookshelf-ai-setup"]',
+        revealSelector: '[data-tour-feature="ai-setup-modal"]',
+        message:
+          'Hey, welcome to Folio! First up, click AI Setup to connect your AI key (or pick free copy-paste chat).',
+        exploreMessage:
+          'Pick Google Gemini (free key), another provider, or Free Web Chat—paste your key, hit Test & Save, or click Next to skip for now.',
+        mood: 'wave',
+        placement: 'bottom',
+        explorePlacement: 'bottom-right',
+        onEnter: () => tourActionsRef.current.goBookshelf(),
+        onManualNext: () => tourActionsRef.current.openAISetup()
+      },
+      {
+        id: 'bookshelf-import',
+        character: 'beret',
+        selector: '[data-tour="bookshelf-import"]',
+        message:
+          'Now let’s bring in your first manuscript. Click Import File to upload a .docx, .pdf, .md, .txt, .rtf, or .html draft—or click Next to start blank.',
+        mood: 'point',
+        placement: 'bottom',
+        waitForExternalAdvance: true,
+        onEnter: () => tourActionsRef.current.goBookshelf()
+      },
+      {
+        id: 'bookshelf-open',
+        character: 'beret',
+        selector: '[data-tour="bookshelf-first-book"]',
+        fallbackSelector: '[data-tour="bookshelf-new-book"]',
+        message:
+          'Let’s head into your writing desk. Click your book (or New Book) to open it.',
+        mood: 'point',
+        placement: 'right',
+        onEnter: () => tourActionsRef.current.goBookshelf(),
+        onManualNext: () => tourActionsRef.current.ensureWorkspaceChapter()
+      },
+
+      // --- WRITING PAGE (Cheerleader: way too excited & girly!) ---
+      {
+        id: 'write-reference',
+        character: 'cheerleader',
+        selector: '[data-tour="write-reference"]',
+        revealSelector: '[data-tour-feature="write-reference-panel"]',
+        message:
+          'OMG HIII!! Welcome to your writing desk!! Click Reference right now—you’re literally going to LOVE this!!',
+        exploreMessage:
+          'AAAH SO CUTE RIGHT?! You can peek at all your Characters, Locations, and Lore right next to your draft without even leaving!! Hit Next when you’re ready, bestie!!',
+        mood: 'point',
+        placement: 'bottom',
+        explorePlacement: 'left',
+        onEnter: () => tourActionsRef.current.ensureWorkspaceChapter(),
+        onManualNext: () => tourActionsRef.current.toggleReference()
+      },
+      {
+        id: 'write-find',
+        character: 'cheerleader',
+        selector: '[data-tour="write-find"]',
+        revealSelector: '[data-tour-feature="write-find-bar"]',
+        message:
+          'WAIT!! Click Find & Replace—it’s such a lifesaver!!',
+        exploreMessage:
+          'YAY!! You can search this chapter OR swap a character’s name across your ENTIRE book in like two seconds!! Go you!!',
+        mood: 'point',
+        placement: 'bottom',
+        explorePlacement: 'bottom',
+        onEnter: () => tourActionsRef.current.returnToWrite()
+      },
+      {
+        id: 'write-snapshots',
+        character: 'cheerleader',
+        selector: '[data-tour="write-snapshots"]',
+        revealSelector: '[data-tour-feature="write-snapshots-panel"]',
+        message:
+          'Ooh ooh!! Click Snapshots!! Never lose a cute paragraph ever again!!',
+        exploreMessage:
+          'SO smart, right?! Save a quick checkpoint before any big rewrite and jump back anytime you want!!',
+        mood: 'point',
+        placement: 'bottom',
+        explorePlacement: 'bottom',
+        onEnter: () => tourActionsRef.current.returnToWrite()
+      },
+      {
+        id: 'write-read-aloud',
+        character: 'cheerleader',
+        selector: '[data-tour="write-read-aloud"]',
+        message:
+          'AND OMG!! Click Read Aloud whenever you want Folio to read your chapter out loud—hearing your story is SO fun!!',
+        mood: 'point',
+        placement: 'bottom',
+        interceptClick: true,
+        onEnter: () => tourActionsRef.current.returnToWrite()
+      },
+
+      // --- STORY BIBLE & CHAPTERS & SETTINGS (French Chef!) ---
+      {
+        id: 'sidebar-characters',
+        character: 'chef',
+        selector: '[data-tour="sidebar-bible-characters"]',
+        revealSelector: '[data-tour-feature="story-bible-panel"]',
+        message:
+          'Bonjour, mon ami! Welcome to your Story Bible—ze finest ingredients of your book. Click Characters, s’il vous plaît!',
+        exploreMessage:
+          'Magnifique! Here you inspect your cast—filter by chapter, edit traits or aliases, and click chapter badges to jump straight to a scene.',
+        mood: 'point',
+        placement: 'right',
+        explorePlacement: 'bottom-right',
+        onManualNext: () => tourActionsRef.current.openStoryBible('characters')
+      },
+      {
+        id: 'sidebar-locations',
+        character: 'chef',
+        selector: '[data-tour="sidebar-bible-locations"]',
+        revealSelector: '[data-tour-feature="story-bible-panel"]',
+        message:
+          'Très bien! Next, click Locations to visit ze places where your story simmers.',
+        exploreMessage:
+          'Voilà! Keep every setting, landmark, and sensory detail seasoned consistently across your book.',
+        mood: 'point',
+        placement: 'right',
+        explorePlacement: 'bottom-right',
+        onManualNext: () => tourActionsRef.current.openStoryBible('locations')
+      },
+      {
+        id: 'sidebar-items-lore',
+        character: 'chef',
+        selector: '[data-tour="sidebar-bible-items-lore"]',
+        revealSelector: '[data-tour-feature="story-bible-panel"]',
+        message:
+          'Ooh là là! Click Items & Lore for ze special objects and secret rules of your world.',
+        exploreMessage:
+          'C’est parfait! Track every heirloom, rule, and worldbuilding note so nothing gets lost in ze kitchen.',
+        mood: 'point',
+        placement: 'right',
+        explorePlacement: 'bottom-right',
+        onManualNext: () => tourActionsRef.current.openStoryBible('items-lore')
+      },
+      {
+        id: 'sidebar-chapters',
+        character: 'chef',
+        selector: '[data-tour="sidebar-first-chapter"]',
+        revealSelector: '[data-tour="sidebar-chapters"]',
+        message:
+          'Allons-y! Click your chapter at ze top of ze sidebar to return to your manuscript.',
+        exploreMessage:
+          'Et voilà! All your chapters live right here—click + above to add a fresh one, or hover any chapter to reorder it.',
+        mood: 'point',
+        placement: 'right',
+        explorePlacement: 'right',
+        onManualNext: () => tourActionsRef.current.returnToWrite()
+      },
+      {
+        id: 'sidebar-settings',
+        character: 'chef',
+        selector: '[data-tour="sidebar-settings"]',
+        revealSelector: '[data-tour-feature="settings-panel"]',
+        message:
+          'Un dernier ingrédient! Click Book Settings at ze bottom-left to customize your recipe.',
+        exploreMessage:
+          'Très chic! Switch Fiction or Nonfiction, set your genre, add world rules for ze AI, or adjust your daily word goal.',
+        mood: 'point',
+        placement: 'right',
+        explorePlacement: 'bottom-right',
+        onManualNext: () => tourActionsRef.current.openSettings()
+      },
+
+      // --- TOP-RIGHT ICONS (Beret: normal, helpful) ---
+      {
+        id: 'header-scan-book',
+        character: 'beret',
+        selector: '[data-tour="header-scan-book"]',
+        message:
+          'Back up top—Scan Book runs a full-manuscript AI sweep to fill in your Story Bible and flag continuity slip-ups. Click it to continue.',
+        mood: 'point',
+        placement: 'bottom',
+        interceptClick: true,
+        onEnter: () => tourActionsRef.current.returnToWrite()
+      },
+      {
+        id: 'header-export',
+        character: 'beret',
+        selector: '[data-tour="header-export"]',
+        message:
+          'Click Export whenever you’re ready to download a clean .docx, a .docx with Word margin comments, or your Story Bible.',
+        mood: 'point',
+        placement: 'bottom',
+        interceptClick: true
+      },
+      {
+        id: 'header-theme',
+        character: 'beret',
+        selector: '[data-tour="header-theme"]',
+        message:
+          'Click the moon/sun icon to switch between Daylight Parchment and Late-Night Study.',
+        mood: 'wave',
+        placement: 'bottom',
+        onManualNext: () => tourActionsRef.current.toggleTheme()
+      },
+      {
+        id: 'header-focus',
+        character: 'beret',
+        selector: '[data-tour="header-focus"]',
+        message:
+          'Click Focus Mode anytime you want to hide the sidebars and just write.',
+        mood: 'point',
+        placement: 'bottom',
+        interceptClick: true
+      },
+
+      // --- REVIEW (French Chef!) & GRAMMAR CHECK (Cheerleader finale!) ---
+      {
+        id: 'tab-review',
+        character: 'chef',
+        selector: '[data-tour="tab-review"]',
+        revealSelector: '[data-tour-feature="editorial-letter-panel"]',
+        message:
+          'Bonjour encore! Time for ze taste test—click Review to open your Editorial Letter!',
+        exploreMessage:
+          'Magnifique! Run a developmental edit here for strengths, revision priorities, and chapter notes you can check off one by one.',
+        mood: 'point',
+        placement: 'bottom',
+        explorePlacement: 'bottom-right',
+        onManualNext: () => tourActionsRef.current.openReviewLetter()
+      },
+      {
+        id: 'review-continuity',
+        character: 'chef',
+        selector: '[data-tour="review-continuity"]',
+        revealSelector: '[data-tour-feature="continuity-panel"]',
+        message:
+          'Ah, attention! Click Continuity to catch any contradictions hiding between chapters.',
+        exploreMessage:
+          'Voilà! Click any highlighted line or margin card here to compare chapters side by side and resolve contradictions cleanly.',
+        mood: 'point',
+        placement: 'bottom',
+        explorePlacement: 'bottom-right',
+        onEnter: () => tourActionsRef.current.openReviewLetter(),
+        onManualNext: () => tourActionsRef.current.openReviewContinuity()
+      },
+      {
+        id: 'tab-grammar',
+        character: 'cheerleader',
+        selector: '[data-tour="tab-grammar"]',
+        revealSelector: '[data-tour-feature="grammar-panel"]',
+        message:
+          'YAYY I’M BACK!! Click Grammar Check for instant offline spelling checks AND sparkly AI line editing!!',
+        exploreMessage:
+          'EEEK LOOK HOW CLEAN THIS IS!! Instant offline grammar notes pop right up in your draft and in the margin—just click any note to fix it!!',
+        mood: 'point',
+        placement: 'bottom',
+        explorePlacement: 'bottom-right',
+        onManualNext: () => tourActionsRef.current.openGrammar()
+      },
+      {
+        id: 'grammar-filter-style',
+        character: 'cheerleader',
+        selector: '[data-tour="grammar-filter-style"]',
+        revealSelector: '[data-tour-feature="grammar-margin-panel"]',
+        message:
+          'Click Style over in the margin to filter just your line-editing notes!!',
+        exploreMessage:
+          'GO BESTIE!! You can flip between All, Grammar, and Style right here anytime you’re polishing a chapter!!',
+        mood: 'point',
+        placement: 'left',
+        explorePlacement: 'left',
+        onEnter: () => tourActionsRef.current.openGrammar()
+      },
+      {
+        id: 'grammar-polish-ai',
+        character: 'cheerleader',
+        selector: '[data-tour="grammar-polish-ai"]',
+        message:
+          'OMG LAST STOP!! Polish with AI gives you extra rhythm and clarity suggestions!! Click it to finish—YOU’RE GOING TO CRUSH THIS BOOK!!',
+        mood: 'wave',
+        placement: 'left',
+        interceptClick: true
+      }
+    ],
+    []
+  );
+
+  const handleStartTour = () => {
+    setTourStepIndex(0);
+    setShowTour(true);
+  };
+
+  const handleFinishTour = () => {
+    saveTourDone(true);
+    setShowTour(false);
+    tourActionsRef.current.returnToWrite();
+    showToast('Tour complete — click the compass anytime to replay');
+  };
+
+  const handleDismissTour = () => {
+    saveTourDone(true);
+    setShowTour(false);
+  };
 
   if (screen === 'bookshelf' || !activeBook || !activeChapter) {
     return (
@@ -1260,6 +1638,7 @@ export default function App() {
           isImporting={isImporting}
           onToggleTheme={() => setIsDark((d) => !d)}
           onOpenAISetup={() => setShowAISetupModal(true)}
+          onStartTour={handleStartTour}
           onOpenBook={handleOpenBook}
           onCreateBook={handleCreateBook}
           onImportFile={(file) => void handleImportDocx(file)}
@@ -1272,11 +1651,13 @@ export default function App() {
             onSave={handleSaveAIConfig}
             onExportBackup={handleExportBackup}
             onImportBackup={(file) => void handleImportBackup(file)}
-            onReplayOnboarding={() => {
-              saveOnboardingDone(false);
-              setShowOnboarding(true);
+            onReplayTour={handleStartTour}
+            onClose={() => {
+              setShowAISetupModal(false);
+              if (showTour && tourStepIndex === 0) {
+                setTourStepIndex(1);
+              }
             }}
-            onClose={() => setShowAISetupModal(false)}
           />
         ) : null}
 
@@ -1285,6 +1666,15 @@ export default function App() {
             {toast}
           </div>
         ) : null}
+
+        <InteractiveWalkthrough
+          steps={walkthroughSteps}
+          isOpen={showTour}
+          stepIndex={tourStepIndex}
+          onStepIndexChange={setTourStepIndex}
+          onComplete={handleFinishTour}
+          onDismiss={handleDismissTour}
+        />
       </>
     );
   }
@@ -1353,6 +1743,7 @@ export default function App() {
               <button
                 key={item.id}
                 type="button"
+                data-tour={`tab-${item.id}`}
                 onClick={() => handleSelectMode(item.id)}
                 className={`inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-1 rounded-md text-xs transition-all cursor-pointer ${
                   isActive
@@ -1373,6 +1764,7 @@ export default function App() {
         <div className="flex items-center gap-0.5 shrink-0">
           <button
             type="button"
+            data-tour="header-scan-book"
             disabled={aiBusy !== null}
             onClick={() => void handleFullManuscriptScanAI()}
             title="Scan manuscript for Story Bible and Continuity checks"
@@ -1384,37 +1776,51 @@ export default function App() {
             </span>
           </button>
 
-          <button
-            type="button"
-            onClick={() => setShowExportModal(true)}
-            title="Import / Export .docx"
-            className="inline-flex items-center gap-1.5 px-2 py-1.5 rounded-md text-xs text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] hover:bg-[var(--hover)] transition-colors cursor-pointer"
-          >
-            <Download className="w-3.5 h-3.5" />
-            <span className="hidden xl:inline">Export</span>
-          </button>
+          <div className="inline-flex items-center gap-0.5">
+            <button
+              type="button"
+              data-tour="header-export"
+              onClick={() => setShowExportModal(true)}
+              title="Import / Export .docx"
+              className="inline-flex items-center gap-1.5 px-2 py-1.5 rounded-md text-xs text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] hover:bg-[var(--hover)] transition-colors cursor-pointer"
+            >
+              <Download className="w-3.5 h-3.5" />
+              <span className="hidden xl:inline">Export</span>
+            </button>
 
-          <button
-            type="button"
-            onClick={() => setIsDark((d) => !d)}
-            title={isDark ? 'Daylight Parchment' : 'Late-Night Study'}
-            className="p-1.5 rounded-md text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] hover:bg-[var(--hover)] transition-colors cursor-pointer"
-          >
-            {isDark ? <Sun className="w-3.5 h-3.5" /> : <Moon className="w-3.5 h-3.5" />}
-          </button>
+            <button
+              type="button"
+              data-tour="header-theme"
+              onClick={() => setIsDark((d) => !d)}
+              title={isDark ? 'Daylight Parchment' : 'Late-Night Study'}
+              className="p-1.5 rounded-md text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] hover:bg-[var(--hover)] transition-colors cursor-pointer"
+            >
+              {isDark ? <Sun className="w-3.5 h-3.5" /> : <Moon className="w-3.5 h-3.5" />}
+            </button>
 
-          <button
-            type="button"
-            onClick={() => setIsFocusMode((f) => !f)}
-            title={isFocusMode ? 'Show Panels' : 'Focus Mode'}
-            className={`p-1.5 rounded-md transition-colors cursor-pointer ${
-              isFocusMode
-                ? 'bg-[var(--bg-subtle)] text-[var(--ink-primary)]'
-                : 'text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] hover:bg-[var(--hover)]'
-            }`}
-          >
-            <PanelRight className="w-3.5 h-3.5" />
-          </button>
+            <button
+              type="button"
+              data-tour="header-focus"
+              onClick={() => setIsFocusMode((f) => !f)}
+              title={isFocusMode ? 'Show Panels' : 'Focus Mode'}
+              className={`p-1.5 rounded-md transition-colors cursor-pointer ${
+                isFocusMode
+                  ? 'bg-[var(--bg-subtle)] text-[var(--ink-primary)]'
+                  : 'text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] hover:bg-[var(--hover)]'
+              }`}
+            >
+              <PanelRight className="w-3.5 h-3.5" />
+            </button>
+
+            <button
+              type="button"
+              onClick={handleStartTour}
+              title="Guided Tour"
+              className="p-1.5 rounded-md text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] hover:bg-[var(--hover)] transition-colors cursor-pointer"
+            >
+              <Compass className="w-3.5 h-3.5" />
+            </button>
+          </div>
         </div>
       </header>
 
@@ -1512,7 +1918,7 @@ export default function App() {
         {!isFocusMode && !isFullWidthView ? (
           <aside className="w-56 border-r border-[var(--border-hairline)] bg-[var(--bg-sidebar)] flex flex-col shrink-0 overflow-hidden">
             <div className="flex-1 overflow-y-auto px-3 py-5 space-y-6">
-              <div>
+              <div data-tour="sidebar-chapters">
                 <div className="flex items-center justify-between px-2 mb-2">
                   <span className="text-[10px] font-semibold uppercase tracking-[0.14em] text-[var(--ink-muted)]">
                     Manuscript
@@ -1544,6 +1950,7 @@ export default function App() {
                       >
                         <button
                           type="button"
+                          data-tour={idx === 0 ? 'sidebar-first-chapter' : undefined}
                           onClick={() => {
                             setActiveChapterId(ch.id);
                             setLeftSection({ type: 'chapter', chapterId: ch.id });
@@ -1638,6 +2045,7 @@ export default function App() {
                       <button
                         key={item.id}
                         type="button"
+                        data-tour={`sidebar-bible-${item.id}`}
                         onClick={() => {
                           setResolvingConflictId(null);
                           setLeftSection({ type: 'story-bible', category: item.id });
@@ -1663,6 +2071,7 @@ export default function App() {
             <div className="p-3 border-t border-[var(--border-hairline)]">
               <button
                 type="button"
+                data-tour="sidebar-settings"
                 onClick={() => {
                   setResolvingConflictId(null);
                   setLeftSection({ type: 'settings' });
@@ -1739,6 +2148,7 @@ export default function App() {
             <div className="h-10 px-6 border-b border-[var(--border-hairline)] bg-[var(--bg-canvas)] flex items-center gap-6 text-xs shrink-0">
               <button
                 type="button"
+                data-tour="review-letter"
                 onClick={() => setReviewSubTab('letter')}
                 className={`h-full -mb-px border-b-2 transition-colors cursor-pointer ${
                   reviewSubTab === 'letter'
@@ -1750,6 +2160,7 @@ export default function App() {
               </button>
               <button
                 type="button"
+                data-tour="review-continuity"
                 onClick={() => setReviewSubTab('continuity')}
                 className={`h-full -mb-px border-b-2 transition-colors cursor-pointer ${
                   reviewSubTab === 'continuity'
@@ -1893,10 +2304,7 @@ export default function App() {
           onSave={handleSaveAIConfig}
           onExportBackup={handleExportBackup}
           onImportBackup={(file) => void handleImportBackup(file)}
-          onReplayOnboarding={() => {
-            saveOnboardingDone(false);
-            setShowOnboarding(true);
-          }}
+          onReplayTour={handleStartTour}
           onClose={() => setShowAISetupModal(false)}
         />
       ) : null}
@@ -1906,6 +2314,15 @@ export default function App() {
           {toast}
         </div>
       ) : null}
+
+      <InteractiveWalkthrough
+        steps={walkthroughSteps}
+        isOpen={showTour}
+        stepIndex={tourStepIndex}
+        onStepIndexChange={setTourStepIndex}
+        onComplete={handleFinishTour}
+        onDismiss={handleDismissTour}
+      />
     </div>
   );
 }

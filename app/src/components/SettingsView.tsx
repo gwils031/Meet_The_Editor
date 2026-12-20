@@ -54,7 +54,10 @@ export function SettingsView({
   };
 
   return (
-    <div className="flex-1 overflow-y-auto px-6 md:px-10 py-8">
+    <div
+      data-tour-feature="settings-panel"
+      className="flex-1 overflow-y-auto px-6 md:px-10 py-8"
+    >
       <div className="max-w-3xl mx-auto space-y-6">
         <div>
           <p className="text-xs uppercase tracking-[0.14em] font-semibold text-[var(--amber-ink)] mb-1">

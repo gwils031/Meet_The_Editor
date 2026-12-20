@@ -299,7 +299,10 @@ export function AnnotatedLensView({
     popover?.kind === 'polish' ? openPolish.find((p) => p.id === popover.id) ?? null : null;
 
   return (
-    <div className="flex-1 flex min-h-0 overflow-hidden">
+    <div
+      data-tour-feature={lens === 'continuity' ? 'continuity-panel' : 'grammar-panel'}
+      className="flex-1 flex min-h-0 overflow-hidden"
+    >
       {/* Expansive Annotated Manuscript Reader */}
       <div
         ref={readerContainerRef}
@@ -608,6 +611,7 @@ export function AnnotatedLensView({
       {/* Right Editorial Margin */}
       {!isFocusMode ? (
         <aside
+          data-tour-feature="grammar-margin-panel"
           className={`w-72 lg:w-80 border-l border-[var(--border-hairline)] ${rightSidebarBg} flex flex-col shrink-0 overflow-hidden transition-colors duration-200`}
         >
           <div className="h-10 px-4 border-b border-[var(--border-hairline)] flex items-center justify-between shrink-0">
@@ -618,6 +622,7 @@ export function AnnotatedLensView({
               {lens === 'grammar' ? (
                 <button
                   type="button"
+                  data-tour="grammar-polish-ai"
                   disabled={isAuditingPolish}
                   onClick={onRunPolishAudit}
                   className="text-[11px] font-medium text-[var(--ochre-ink)] hover:underline underline-offset-2 disabled:opacity-50 cursor-pointer"
@@ -645,6 +650,7 @@ export function AnnotatedLensView({
                   <button
                     key={tab.id}
                     type="button"
+                    data-tour={tab.id === 'style' ? 'grammar-filter-style' : undefined}
                     onClick={() => {
                       setGrammarFilter(tab.id);
                       setPopover(null);

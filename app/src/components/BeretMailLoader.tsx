@@ -1,23 +1,40 @@
-import React, { useEffect, useState, useSyncExternalStore } from 'react';
+import React, { useEffect, useRef, useState, useSyncExternalStore } from 'react';
+import beretBodyImg from '../assets/characters/beret_body.png';
+import cheerleaderBodyImg from '../assets/characters/cheerleader_body.png';
+import chefBodyImg from '../assets/characters/chef_body.png';
+import chefCheeseImg from '../assets/characters/chef_cheese.png';
+import pomLeftImg from '../assets/characters/pom_left.png';
+import pomRightImg from '../assets/characters/pom_right.png';
+import { CHARACTER_CATCHPHRASES } from '../data/characterCast';
 import {
   cancelActiveAI,
   getAIActivitySnapshot,
   subscribeAIActivity,
 } from '../engine/aiClient';
 
-const DEFAULT_AI_CATCHPHRASES: readonly string[] = [
-  'Delivering the manuscript…',
-  'Polishing up some things…',
-  'Walking it over to the editor…',
-  'Checking the margins…',
-  'Sealing the editorial envelope…',
-  'Reading between the lines…',
-  'Tucking loose threads together…',
-  'Double-checking every chapter…',
-  'Sorting the story notes…',
-  'Dusting off the footnotes…',
-  'Making sure the plot holds water…',
-  'Checking character continuity…',
+export interface BeretMailLoaderProps {
+  /** Primary status message shown under the animation */
+  label?: string;
+  /** Optional secondary hint text */
+  sublabel?: string;
+  /** Cycle through varied cast catchphrases automatically */
+  rotatePhrases?: boolean;
+  /** Custom phrases to cycle through when rotatePhrases is true */
+  phrases?: readonly string[];
+  /** Width of the animation stage in pixels (default: 680) */
+  width?: number;
+  /** Render centered as a full-screen loading overlay */
+  fullscreen?: boolean;
+  /** Optional cancel callback shown as a subtle button below the status text */
+  onCancel?: () => void;
+  /** Additional classes for the outer wrapper */
+  className?: string;
+}
+
+const ALL_PARADE_PHRASES: readonly string[] = [
+  ...CHARACTER_CATCHPHRASES.beret.slice(0, 4),
+  ...CHARACTER_CATCHPHRASES.chef.slice(0, 4),
+  ...CHARACTER_CATCHPHRASES.cheerleader.slice(0, 4),
 ];
 
 function shufflePhrases(phrases: readonly string[]): string[] {
@@ -29,46 +46,222 @@ function shufflePhrases(phrases: readonly string[]): string[] {
   return copy;
 }
 
-export interface BeretMailLoaderProps {
-  /** Primary status message shown under the animation */
-  label?: string;
-  /** Optional secondary hint text */
-  sublabel?: string;
-  /** Cycle through varied literary catchphrases automatically */
-  rotatePhrases?: boolean;
-  /** Custom phrases to cycle through when rotatePhrases is true */
-  phrases?: readonly string[];
-  /** Optional width of the animation stage in pixels (default: 420) */
-  width?: number;
-  /** Render centered as a full-screen loading overlay */
-  fullscreen?: boolean;
-  /** Optional cancel callback shown as a subtle button below the status text */
-  onCancel?: () => void;
-  /** Additional classes for the outer wrapper */
-  className?: string;
+// =============================================================================
+// World Geometry & Physics Constants (viewBox: 640 x 244, ground horizon: y=194)
+// Extra vertical headroom so the taller French Chef clears rocks comfortably.
+// =============================================================================
+const STAGE_W = 640;
+const STAGE_H = 244;
+const GROUND_Y = 194;
+const LOOP_LEN = 1800; // 5 x 360px ground tiles -> 100% seamless wrap
+const WALK_SPEED = 165; // px/sec
+
+// Character horizontal formation (Beret leads in front, Cheerleader second, tall Chef third)
+const CHAR_X = {
+  beret: 282,
+  cheerleader: 192,
+  chef: 102,
+} as const;
+
+// World object X positions (screenX = wrapScreenX(objX, worldX))
+const ROCK1_X = 470;
+const LETTER_X = 804; // arrives at x=324 (right in front of Beret at 282) when worldX=480
+const PICKUP_WORLD_X = 480;
+const PICKUP_DURATION = 1.2;
+
+const BRIDGE_START_X = 970;
+const BRIDGE_WIDTH = 190; // spans 970..1160
+const BRIDGE_ARCH_H = 18;
+
+const ROCK2_X = 1380;
+
+const MAILBOX_X = 1726; // arrives at x=326 (right in front of Beret at 282) when worldX=1400
+const DELIVERY_WORLD_X = 1400;
+const DELIVERY_DURATION = 1.48;
+
+const ROCK_JUMP_HALF_W = 48;
+const ROCK_JUMP_H = 40;
+
+function wrapScreenX(worldObjX: number, worldX: number): number {
+  let dx = (worldObjX - worldX) % LOOP_LEN;
+  if (dx < -320) dx += LOOP_LEN;
+  if (dx > LOOP_LEN - 320) dx -= LOOP_LEN;
+  return dx;
+}
+
+function easeOutBack(t: number): number {
+  const c1 = 1.70158;
+  const c3 = c1 + 1;
+  return 1 + c3 * Math.pow(t - 1, 3) + c1 * Math.pow(t - 1, 2);
+}
+
+function easeInOutQuad(t: number): number {
+  return t < 0.5 ? 2 * t * t : 1 - Math.pow(-2 * t + 2, 2) / 2;
+}
+
+interface CharacterKinematics {
+  y: number;
+  surfaceY: number;
+  rot: number;
+  shadowScale: number;
+  inAir: boolean;
+  jumpProgress: number; // 0 on ground, 0..1 peak in air
+  legLeftRot: number;
+  legRightRot: number;
+  legLeftLift: number;
+  legRightLift: number;
+}
+
+function computeCharacterKinematics(
+  charX: number,
+  worldX: number,
+  walkPhase: number,
+  walkBlend: number,
+  phaseOffset: number,
+  bounceScale: number,
+  celebrateJump: number,
+  jumpStrideDeg = 26
+): CharacterKinematics {
+  // 1. Parabolic jump over Rock 1 or Rock 2
+  let jumpY = 0;
+  let jumpRot = 0;
+  let inAir = false;
+  let jumpProgress = 0;
+
+  for (const rockWorldX of [ROCK1_X, ROCK2_X]) {
+    const rockScreenX = wrapScreenX(rockWorldX, worldX);
+    const dx = rockScreenX - charX;
+    if (Math.abs(dx) < ROCK_JUMP_HALF_W) {
+      const u = dx / ROCK_JUMP_HALF_W; // +1 takeoff -> 0 apex -> -1 landing
+      jumpProgress = 1 - u * u;
+      jumpY = -ROCK_JUMP_H * jumpProgress;
+      jumpRot = -u * 7.5;
+      inAir = true;
+      break;
+    }
+  }
+
+  // 2. Smooth arch elevation over the wooden bridge
+  let bridgeY = 0;
+  let bridgeSlopeRot = 0;
+  const bridgeScreenStart = wrapScreenX(BRIDGE_START_X, worldX);
+  const bx = charX - bridgeScreenStart;
+  if (bx >= 0 && bx <= BRIDGE_WIDTH) {
+    const u = bx / BRIDGE_WIDTH;
+    bridgeY = -BRIDGE_ARCH_H * Math.sin(Math.PI * u);
+    bridgeSlopeRot = -Math.cos(Math.PI * u) * 5.2;
+  }
+
+  // 3. Stride bob (smoothly fades out when paused or mid-jump)
+  const p = walkPhase + phaseOffset;
+  const airDamp = inAir ? 0 : 1;
+  const strideBob = -Math.abs(Math.sin(p)) * (4.6 * bounceScale) * walkBlend * airDamp;
+  const strideTilt = Math.sin(p) * (2.6 * bounceScale) * walkBlend * airDamp;
+
+  // 4. Articulated legs (alternating walk swing on ground, expressive tuck/kick in air!)
+  let legLeftRot = Math.sin(p) * 24 * walkBlend;
+  let legRightRot = -Math.sin(p) * 24 * walkBlend;
+  let legLeftLift = -Math.max(0, -Math.sin(p)) * 3.5 * walkBlend;
+  let legRightLift = -Math.max(0, Math.sin(p)) * 3.5 * walkBlend;
+
+  if (inAir) {
+    const j = Math.min(1, jumpProgress * 1.45);
+    legLeftRot = jumpStrideDeg * j;
+    legRightRot = -jumpStrideDeg * j;
+    legLeftLift = -4 * j;
+    legRightLift = -5 * j;
+  } else if (celebrateJump < -1.5) {
+    const cj = Math.min(1, -celebrateJump / 11);
+    legLeftRot = 16 * cj;
+    legRightRot = -16 * cj;
+    legLeftLift = -2.5 * cj;
+    legRightLift = -2.5 * cj;
+  }
+
+  const totalY = bridgeY + jumpY + strideBob + celebrateJump;
+  const totalRot = bridgeSlopeRot + jumpRot + strideTilt;
+
+  const heightAboveSurface = Math.max(0, -(jumpY + strideBob + celebrateJump));
+  const shadowScale = Math.max(0.45, 1 - heightAboveSurface / 76);
+
+  return {
+    y: totalY,
+    surfaceY: bridgeY,
+    rot: totalRot,
+    shadowScale,
+    inAir,
+    jumpProgress,
+    legLeftRot,
+    legRightRot,
+    legLeftLift,
+    legRightLift,
+  };
 }
 
 /**
- * Chrome-Dino-inspired side-scrolling loading animation featuring the
- * light-blue beret character picking up a letter and delivering it to a mailbox.
- *
- * Uses pure GPU-composited SVG + CSS @keyframes (transform & opacity only)
- * so it stays locked at 60fps+ on native Windows Electron even when the
- * JavaScript thread is busy parsing manuscripts or running analysis.
+ * Larger Chrome-Dino-inspired loading animation featuring all three Folio
+ * characters with articulated legs & arms:
+ *  - Beret leads in front, reaching down to pick up the letter & deliver it
+ *  - Cheerleader bounces behind, shaking her pastel-blue pom-poms
+ *  - Taller French Chef strides at the back, periodically raising his Swiss cheese to smell it
  */
 export const BeretMailLoader: React.FC<BeretMailLoaderProps> = ({
   label = 'Delivering the manuscript…',
   sublabel,
   rotatePhrases = false,
-  phrases = DEFAULT_AI_CATCHPHRASES,
-  width = 420,
+  phrases,
+  width = 680,
   fullscreen = false,
   onCancel,
   className = '',
 }) => {
-  const height = Math.round((width * 156) / 420);
-  const [deck] = useState<string[]>(() => shufflePhrases(phrases));
+  const height = Math.round((width * STAGE_H) / STAGE_W);
+  const [deck] = useState<string[]>(() =>
+    shufflePhrases(phrases ?? ALL_PARADE_PHRASES)
+  );
   const [phraseIdx, setPhraseIdx] = useState(0);
+
+  // Direct SVG refs updated at 60/120fps via requestAnimationFrame (zero React re-renders!)
+  const cloudsRef = useRef<SVGGElement | null>(null);
+  const groundRef = useRef<SVGGElement | null>(null);
+  const bridgeGroupRef = useRef<SVGGElement | null>(null);
+  const waterWave1Ref = useRef<SVGPathElement | null>(null);
+  const waterWave2Ref = useRef<SVGPathElement | null>(null);
+  const rock1Ref = useRef<SVGGElement | null>(null);
+  const rock2Ref = useRef<SVGGElement | null>(null);
+  const mailboxGroupRef = useRef<SVGGElement | null>(null);
+  const mailboxDoorRef = useRef<SVGGElement | null>(null);
+  const mailboxFlagRef = useRef<SVGGElement | null>(null);
+  const sparklesRef = useRef<SVGGElement | null>(null);
+  const letterRef = useRef<SVGGElement | null>(null);
+
+  // Beret articulated rig refs
+  const beretGroupRef = useRef<SVGGElement | null>(null);
+  const beretBodyRef = useRef<SVGGElement | null>(null);
+  const beretLegLRef = useRef<SVGPathElement | null>(null);
+  const beretLegRRef = useRef<SVGPathElement | null>(null);
+  const beretArmLRef = useRef<SVGGElement | null>(null);
+  const beretArmRRef = useRef<SVGGElement | null>(null);
+  const beretShadowRef = useRef<SVGEllipseElement | null>(null);
+
+  // Cheerleader articulated rig refs
+  const cheerGroupRef = useRef<SVGGElement | null>(null);
+  const cheerBodyRef = useRef<SVGGElement | null>(null);
+  const cheerLegLRef = useRef<SVGPathElement | null>(null);
+  const cheerLegRRef = useRef<SVGPathElement | null>(null);
+  const cheerArmLRef = useRef<SVGGElement | null>(null);
+  const cheerArmRRef = useRef<SVGGElement | null>(null);
+  const cheerShadowRef = useRef<SVGEllipseElement | null>(null);
+
+  // French Chef articulated rig refs (taller + periodic cheese sniff!)
+  const chefGroupRef = useRef<SVGGElement | null>(null);
+  const chefBodyRef = useRef<SVGGElement | null>(null);
+  const chefLegLRef = useRef<SVGPathElement | null>(null);
+  const chefLegRRef = useRef<SVGPathElement | null>(null);
+  const chefArmLRef = useRef<SVGGElement | null>(null);
+  const chefArmRRef = useRef<SVGGElement | null>(null);
+  const chefAromaRef = useRef<SVGGElement | null>(null);
+  const chefShadowRef = useRef<SVGEllipseElement | null>(null);
 
   useEffect(() => {
     if (!rotatePhrases || deck.length <= 1) return;
@@ -78,6 +271,427 @@ export const BeretMailLoader: React.FC<BeretMailLoaderProps> = ({
     return () => window.clearInterval(interval);
   }, [rotatePhrases, deck.length]);
 
+  useEffect(() => {
+    const prefersReduced =
+      typeof window !== 'undefined' &&
+      window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+
+    let rafId = 0;
+    let lastTs = performance.now();
+
+    let worldX = 0;
+    let cloudX = 0;
+    let walkPhase = 0;
+    let walkBlend = 1;
+    let elapsedTotal = 0;
+
+    type LoopPhase = 'walkToLetter' | 'pickup' | 'walkToMailbox' | 'deliver' | 'walkOut';
+    let phase: LoopPhase = 'walkToLetter';
+    let phaseTimer = 0;
+
+    const applyFrame = (dt: number) => {
+      elapsedTotal += dt;
+      let isMoving = false;
+
+      if (phase === 'walkToLetter') {
+        isMoving = true;
+        worldX += WALK_SPEED * dt;
+        if (worldX >= PICKUP_WORLD_X) {
+          worldX = PICKUP_WORLD_X;
+          phase = 'pickup';
+          phaseTimer = 0;
+        }
+      } else if (phase === 'pickup') {
+        phaseTimer += dt;
+        if (phaseTimer >= PICKUP_DURATION) {
+          phase = 'walkToMailbox';
+          phaseTimer = 0;
+        }
+      } else if (phase === 'walkToMailbox') {
+        isMoving = true;
+        worldX += WALK_SPEED * dt;
+        if (worldX >= DELIVERY_WORLD_X) {
+          worldX = DELIVERY_WORLD_X;
+          phase = 'deliver';
+          phaseTimer = 0;
+        }
+      } else if (phase === 'deliver') {
+        phaseTimer += dt;
+        if (phaseTimer >= DELIVERY_DURATION) {
+          phase = 'walkOut';
+          phaseTimer = 0;
+        }
+      } else if (phase === 'walkOut') {
+        isMoving = true;
+        worldX += WALK_SPEED * dt;
+        if (worldX >= LOOP_LEN) {
+          worldX -= LOOP_LEN;
+          phase = 'walkToLetter';
+          phaseTimer = 0;
+        }
+      }
+
+      const targetBlend = isMoving ? 1 : 0;
+      walkBlend += (targetBlend - walkBlend) * Math.min(1, dt * 14);
+      if (isMoving) {
+        walkPhase += dt * 10.2;
+        cloudX = (cloudX + dt * 16) % STAGE_W;
+      } else {
+        cloudX = (cloudX + dt * 4) % STAGE_W;
+      }
+
+      // 1. Clouds & ground horizon pebbles
+      cloudsRef.current?.setAttribute('transform', `translate(${(-cloudX).toFixed(2)}, 0)`);
+      const groundTileX = -(worldX % 360);
+      groundRef.current?.setAttribute('transform', `translate(${groundTileX.toFixed(2)}, 0)`);
+
+      // 2. Wooden arch bridge & shimmering water ripples
+      const bridgeScreenX = wrapScreenX(BRIDGE_START_X, worldX);
+      bridgeGroupRef.current?.setAttribute('transform', `translate(${bridgeScreenX.toFixed(2)}, 0)`);
+      waterWave1Ref.current?.setAttribute(
+        'transform',
+        `translate(${(Math.sin(elapsedTotal * 3.2) * 5).toFixed(2)}, 0)`
+      );
+      waterWave2Ref.current?.setAttribute(
+        'transform',
+        `translate(${(Math.cos(elapsedTotal * 2.6) * 6).toFixed(2)}, 0)`
+      );
+
+      // 3. Rocks
+      rock1Ref.current?.setAttribute('transform', `translate(${wrapScreenX(ROCK1_X, worldX).toFixed(2)}, 0)`);
+      rock2Ref.current?.setAttribute('transform', `translate(${wrapScreenX(ROCK2_X, worldX).toFixed(2)}, 0)`);
+
+      // 4. Mailbox, door flap, red flag, sparkles
+      const mailboxX = wrapScreenX(MAILBOX_X, worldX);
+      mailboxGroupRef.current?.setAttribute('transform', `translate(${mailboxX.toFixed(2)}, 0)`);
+
+      let doorAngle = 0;
+      let flagAngle = 90;
+      let sparkleOpacity = 0;
+      let sparkleScale = 0.5;
+      let sparkleY = 4;
+
+      if (phase === 'deliver') {
+        const t = phaseTimer / DELIVERY_DURATION;
+        if (t < 0.22) {
+          doorAngle = -92 * easeInOutQuad(t / 0.22);
+        } else if (t < 0.62) {
+          doorAngle = -92;
+        } else if (t < 0.78) {
+          doorAngle = -92 * (1 - easeInOutQuad((t - 0.62) / 0.16));
+        }
+
+        if (t >= 0.64) {
+          const ft = Math.min(1, (t - 0.64) / 0.22);
+          flagAngle = 90 * (1 - easeOutBack(ft));
+        }
+        if (t >= 0.68 && t <= 0.98) {
+          const st = (t - 0.68) / 0.3;
+          sparkleOpacity = Math.sin(Math.PI * st);
+          sparkleScale = 0.6 + st * 0.65;
+          sparkleY = 4 - st * 10;
+        }
+      } else if (phase === 'walkOut') {
+        flagAngle = 0;
+      }
+
+      mailboxDoorRef.current?.setAttribute('transform', `rotate(${doorAngle.toFixed(2)} 6 148)`);
+      mailboxFlagRef.current?.setAttribute('transform', `rotate(${flagAngle.toFixed(2)} 28 136)`);
+      if (sparklesRef.current) {
+        sparklesRef.current.setAttribute(
+          'transform',
+          `translate(26, ${(100 + sparkleY).toFixed(2)}) scale(${sparkleScale.toFixed(2)})`
+        );
+        sparklesRef.current.setAttribute('opacity', sparkleOpacity.toFixed(2));
+      }
+
+      // 5. Pickup lean, arm reach, and celebratory hops
+      let beretExtraY = 0;
+      let beretExtraRot = 0;
+      let beretArmRRot = Math.sin(walkPhase) * 14 * walkBlend;
+      let cheerExtraY = 0;
+      let cheerExcitement = 1;
+      let chefExtraY = 0;
+
+      if (phase === 'pickup') {
+        const t = phaseTimer / PICKUP_DURATION;
+        if (t < 0.44) {
+          // Lean forward & sweep right arm down to grab the envelope off the ground!
+          const p = easeInOutQuad(t / 0.44);
+          beretExtraY = 5 * p;
+          beretExtraRot = 10 * p;
+          beretArmRRot = 88 * p;
+        } else if (t < 0.82) {
+          // Lift the letter cleanly up into carrying position!
+          const p = easeInOutQuad((t - 0.44) / 0.38);
+          beretExtraY = 5 * (1 - p) - 4 * Math.sin(Math.PI * p);
+          beretExtraRot = 10 * (1 - p) - 2 * Math.sin(Math.PI * p);
+          beretArmRRot = 88 * (1 - p) + 18 * p;
+        } else {
+          beretArmRRot = 18;
+        }
+        if (t > 0.35 && t < 0.85) {
+          cheerExtraY = -10 * Math.sin(Math.PI * ((t - 0.35) / 0.5));
+          cheerExcitement = 1.8;
+        }
+      } else if (phase === 'walkToMailbox') {
+        // Carry letter proudly out in front with a subtle walk bob
+        beretArmRRot = 18 + Math.sin(walkPhase) * 5 * walkBlend;
+      } else if (phase === 'deliver') {
+        const t = phaseTimer / DELIVERY_DURATION;
+        if (t < 0.22) {
+          beretArmRRot = 18;
+        } else if (t < 0.56) {
+          const p = easeInOutQuad((t - 0.22) / 0.34);
+          beretExtraRot = 6 * Math.sin(Math.PI * p);
+          beretArmRRot = 18 + 18 * p; // reach right into the open mailbox!
+        } else if (t < 0.78) {
+          const p = easeInOutQuad((t - 0.56) / 0.22);
+          beretArmRRot = 36 * (1 - p) - 18 * p; // happy little wave after drop-off
+        } else {
+          beretArmRRot = -18 * (1 - (t - 0.78) / 0.22);
+        }
+
+        if (t > 0.64) cheerExcitement = 2.0;
+        if (t > 0.66 && t < 0.96) {
+          beretExtraY = -11 * Math.sin(Math.PI * ((t - 0.66) / 0.3));
+        }
+        if (t > 0.70 && t < 1.0) {
+          cheerExtraY = -14 * Math.sin(Math.PI * ((t - 0.70) / 0.3));
+        }
+        if (t > 0.74 && t < 1.0) {
+          chefExtraY = -9 * Math.sin(Math.PI * ((t - 0.74) / 0.26));
+        }
+      }
+
+      // 6. Compute kinematics for all 3 characters
+      const beretK = computeCharacterKinematics(
+        CHAR_X.beret,
+        worldX,
+        walkPhase,
+        walkBlend,
+        0,
+        1.0,
+        beretExtraY,
+        24
+      );
+      const cheerK = computeCharacterKinematics(
+        CHAR_X.cheerleader,
+        worldX,
+        walkPhase,
+        walkBlend,
+        1.25,
+        1.25,
+        cheerExtraY,
+        32
+      );
+      const chefK = computeCharacterKinematics(
+        CHAR_X.chef,
+        worldX,
+        walkPhase,
+        walkBlend,
+        2.4,
+        0.9,
+        chefExtraY,
+        22
+      );
+
+      // --- BERET (Leader) ---
+      beretGroupRef.current?.setAttribute(
+        'transform',
+        `translate(${CHAR_X.beret}, ${(GROUND_Y + beretK.y).toFixed(2)})`
+      );
+      beretBodyRef.current?.setAttribute(
+        'transform',
+        `rotate(${(beretK.rot + beretExtraRot).toFixed(2)} 0 -36)`
+      );
+      beretLegLRef.current?.setAttribute(
+        'transform',
+        `translate(0, ${beretK.legLeftLift.toFixed(2)}) rotate(${beretK.legLeftRot.toFixed(2)} -9 -22)`
+      );
+      beretLegRRef.current?.setAttribute(
+        'transform',
+        `translate(0, ${beretK.legRightLift.toFixed(2)}) rotate(${beretK.legRightRot.toFixed(2)} 10 -22)`
+      );
+      beretArmLRef.current?.setAttribute(
+        'transform',
+        `rotate(${(-Math.sin(walkPhase) * 16 * walkBlend - (beretK.inAir ? 18 : 0)).toFixed(2)} -24 -44)`
+      );
+      beretArmRRef.current?.setAttribute(
+        'transform',
+        `rotate(${beretArmRRot.toFixed(2)} 24 -48)`
+      );
+      beretShadowRef.current?.setAttribute(
+        'transform',
+        `translate(${CHAR_X.beret}, ${(GROUND_Y + beretK.surfaceY).toFixed(2)}) scale(${beretK.shadowScale.toFixed(2)}, 1)`
+      );
+
+      // --- CHEERLEADER (Second — shaking her pom-poms!) ---
+      const pomShake = Math.sin(elapsedTotal * 12.5) * 16 * cheerExcitement;
+      const pomJumpBoost = cheerK.inAir ? -22 : 0;
+      cheerGroupRef.current?.setAttribute(
+        'transform',
+        `translate(${CHAR_X.cheerleader}, ${(GROUND_Y + cheerK.y).toFixed(2)})`
+      );
+      cheerBodyRef.current?.setAttribute(
+        'transform',
+        `rotate(${cheerK.rot.toFixed(2)} 0 -34)`
+      );
+      cheerLegLRef.current?.setAttribute(
+        'transform',
+        `translate(0, ${cheerK.legLeftLift.toFixed(2)}) rotate(${cheerK.legLeftRot.toFixed(2)} -8 -22)`
+      );
+      cheerLegRRef.current?.setAttribute(
+        'transform',
+        `translate(0, ${cheerK.legRightLift.toFixed(2)}) rotate(${cheerK.legRightRot.toFixed(2)} 9 -22)`
+      );
+      cheerArmLRef.current?.setAttribute(
+        'transform',
+        `rotate(${(pomShake - pomJumpBoost).toFixed(2)} -23 -44)`
+      );
+      cheerArmRRef.current?.setAttribute(
+        'transform',
+        `rotate(${(-pomShake + pomJumpBoost).toFixed(2)} 23 -44)`
+      );
+      cheerShadowRef.current?.setAttribute(
+        'transform',
+        `translate(${CHAR_X.cheerleader}, ${(GROUND_Y + cheerK.surfaceY).toFixed(2)}) scale(${cheerK.shadowScale.toFixed(2)}, 1)`
+      );
+
+      // --- FRENCH CHEF (Third — taller + periodic cheese sniff!) ---
+      // Every 3.4s, when grounded, Chef lifts his Swiss cheese up to his mustache for a blissful sniff!
+      const sniffCycle = elapsedTotal % 3.4;
+      let sniffAmt = 0;
+      if (!chefK.inAir && sniffCycle > 1.7 && sniffCycle < 2.95) {
+        const st = (sniffCycle - 1.7) / 1.25;
+        if (st < 0.28) {
+          sniffAmt = easeInOutQuad(st / 0.28);
+        } else if (st < 0.72) {
+          sniffAmt = 1;
+        } else {
+          sniffAmt = 1 - easeInOutQuad((st - 0.72) / 0.28);
+        }
+      }
+      const chefSniffTilt = sniffAmt * 5.5;
+      const chefCheeseArmRot =
+        Math.sin(walkPhase + 2.4) * 10 * walkBlend * (1 - sniffAmt) - sniffAmt * 54;
+
+      chefGroupRef.current?.setAttribute(
+        'transform',
+        `translate(${CHAR_X.chef}, ${(GROUND_Y + chefK.y).toFixed(2)})`
+      );
+      chefBodyRef.current?.setAttribute(
+        'transform',
+        `rotate(${(chefK.rot + chefSniffTilt).toFixed(2)} 0 -54)`
+      );
+      chefLegLRef.current?.setAttribute(
+        'transform',
+        `translate(0, ${chefK.legLeftLift.toFixed(2)}) rotate(${chefK.legLeftRot.toFixed(2)} -9 -26)`
+      );
+      chefLegRRef.current?.setAttribute(
+        'transform',
+        `translate(0, ${chefK.legRightLift.toFixed(2)}) rotate(${chefK.legRightRot.toFixed(2)} 9 -26)`
+      );
+      chefArmLRef.current?.setAttribute(
+        'transform',
+        `rotate(${(-Math.sin(walkPhase + 2.4) * 15 * walkBlend - (chefK.inAir ? 16 : 0)).toFixed(2)} -24 -60)`
+      );
+      chefArmRRef.current?.setAttribute(
+        'transform',
+        `rotate(${chefCheeseArmRot.toFixed(2)} 24 -60)`
+      );
+      if (chefAromaRef.current) {
+        const aromaFloat = Math.sin(elapsedTotal * 7) * 2;
+        chefAromaRef.current.setAttribute('opacity', (sniffAmt * 0.9).toFixed(2));
+        chefAromaRef.current.setAttribute(
+          'transform',
+          `translate(10, ${(-72 + aromaFloat).toFixed(2)})`
+        );
+      }
+      chefShadowRef.current?.setAttribute(
+        'transform',
+        `translate(${CHAR_X.chef}, ${(GROUND_Y + chefK.surfaceY).toFixed(2)}) scale(${chefK.shadowScale.toFixed(2)}, 1)`
+      );
+
+      // 7. Letter position synced directly to Beret's right hand!
+      // Compute Beret's right hand tip in world SVG space:
+      // Arm pivot is (24, -48) inside Beret, hand tip is (+15, -17) rotated by beretArmRRot
+      const armRad = ((beretArmRRot + beretK.rot + beretExtraRot) * Math.PI) / 180;
+      const handOffsetX = 24 + 15 * Math.cos(armRad) - -17 * Math.sin(armRad);
+      const handOffsetY = -48 + 15 * Math.sin(armRad) + -17 * Math.cos(armRad);
+      const handWorldX = CHAR_X.beret + handOffsetX;
+      const handWorldY = GROUND_Y + beretK.y + handOffsetY;
+
+      let letterX = wrapScreenX(LETTER_X, worldX);
+      let letterY = GROUND_Y - 9;
+      let letterRot = -5;
+      let letterScale = 1;
+      let letterOpacity = 1;
+
+      if (phase === 'pickup') {
+        const t = phaseTimer / PICKUP_DURATION;
+        if (t < 0.44) {
+          letterX = CHAR_X.beret + 42;
+          letterY = GROUND_Y - 9;
+          letterRot = -5;
+        } else {
+          // Attached right to Beret's hand as he lifts it up!
+          const attach = easeInOutQuad(Math.min(1, (t - 0.44) / 0.16));
+          letterX = (CHAR_X.beret + 42) * (1 - attach) + handWorldX * attach;
+          letterY = (GROUND_Y - 9) * (1 - attach) + handWorldY * attach;
+          letterRot = -5 * (1 - attach) + (-12 + beretArmRRot * 0.35) * attach;
+        }
+      } else if (phase === 'walkToMailbox') {
+        letterX = handWorldX;
+        letterY = handWorldY;
+        letterRot = -10 + beretK.rot * 0.5;
+      } else if (phase === 'deliver') {
+        const t = phaseTimer / DELIVERY_DURATION;
+        const slotX = mailboxX + 18;
+        const slotY = 140;
+        if (t < 0.22) {
+          letterX = handWorldX;
+          letterY = handWorldY;
+          letterRot = -8;
+        } else if (t < 0.58) {
+          const p = easeInOutQuad((t - 0.22) / 0.36);
+          letterX = handWorldX + (slotX - handWorldX) * p;
+          letterY = handWorldY + (slotY - handWorldY) * p;
+          letterRot = -8 * (1 - p);
+          letterScale = 1 - 0.32 * p;
+          letterOpacity = p > 0.78 ? Math.max(0, 1 - (p - 0.78) / 0.22) : 1;
+        } else {
+          letterOpacity = 0;
+        }
+      } else if (phase === 'walkOut') {
+        letterOpacity = 0;
+      }
+
+      if (letterRef.current) {
+        letterRef.current.setAttribute(
+          'transform',
+          `translate(${letterX.toFixed(2)}, ${letterY.toFixed(2)}) rotate(${letterRot.toFixed(2)}) scale(${letterScale.toFixed(2)})`
+        );
+        letterRef.current.setAttribute('opacity', letterOpacity.toFixed(2));
+      }
+    };
+
+    if (prefersReduced) {
+      applyFrame(0);
+      return;
+    }
+
+    const tick = (now: number) => {
+      const dt = Math.min(0.05, Math.max(0, (now - lastTs) / 1000));
+      lastTs = now;
+      applyFrame(dt);
+      rafId = window.requestAnimationFrame(tick);
+    };
+
+    rafId = window.requestAnimationFrame(tick);
+    return () => window.cancelAnimationFrame(rafId);
+  }, []);
+
   const displayedLabel = rotatePhrases ? (deck[phraseIdx] ?? label) : label;
 
   return (
@@ -85,9 +699,9 @@ export const BeretMailLoader: React.FC<BeretMailLoaderProps> = ({
       role="status"
       aria-live="polite"
       className={[
-        'flex flex-col items-center justify-center select-none',
+        'flex flex-col items-center justify-center select-none px-4',
         fullscreen
-          ? 'fixed inset-0 z-[100] bg-[var(--bg-canvas,#FBF9F5)]/90 backdrop-blur-sm bml-overlay-in'
+          ? 'fixed inset-0 z-[100] bg-[var(--bg-canvas,#FBF9F5)]/92 backdrop-blur-sm bml-overlay-in'
           : '',
         className,
       ]
@@ -95,20 +709,17 @@ export const BeretMailLoader: React.FC<BeretMailLoaderProps> = ({
         .join(' ')}
     >
       <style>{`
-        /* =====================================================================
-           Beret Mail Loader — 5.6s seamless Chrome-Dino-style side-scroller
-           Timeline (constant 10px/% ground speed, total scroll = 720px = 2x360):
-             0%  -> 26% : Walk to letter (scroll -260px)
-            26%  -> 38% : Pause — lean & pick up letter
-            38%  -> 66% : Walk carrying letter to mailbox (scroll -280px)
-            66%  -> 82% : Pause — drop letter in mailbox, flag flips up!
-            82%  -> 100%: Walk onward as mailbox exits left (scroll -180px)
-           ===================================================================== */
-
-        .bml-root {
-          --bml-dur: 5.6s;
+        .bml-stage {
           --bml-ground: var(--ink-muted, #8E877B);
           --bml-cloud: var(--border-strong, rgba(31, 28, 24, 0.14));
+          --bml-rock: #A6A095;
+          --bml-rock-dark: #868075;
+          --bml-grass: #6D9773;
+          --bml-wood: #A87A54;
+          --bml-wood-dark: #7B5536;
+          --bml-water: #9AD3EC;
+          --bml-water-deep: #6EB4D6;
+          --bml-water-foam: #EAF7FD;
           --bml-mailbox-body: #34526B;
           --bml-mailbox-dark: #253D52;
           --bml-mailbox-post: #635D53;
@@ -116,311 +727,28 @@ export const BeretMailLoader: React.FC<BeretMailLoaderProps> = ({
           --bml-paper: #FFFDF8;
           --bml-paper-stroke: #041068;
           --bml-seal: #C45238;
+          --bml-aroma: #D69E2E;
         }
-
-        .dark .bml-root {
+        .dark .bml-stage {
           --bml-ground: var(--ink-muted, #706A5F);
-          --bml-cloud: rgba(242, 236, 224, 0.14);
+          --bml-cloud: rgba(242, 236, 224, 0.13);
+          --bml-rock: #6F6A60;
+          --bml-rock-dark: #545048;
+          --bml-grass: #5A8565;
+          --bml-wood: #986C49;
+          --bml-wood-dark: #6D4B30;
+          --bml-water: #3B6C86;
+          --bml-water-deep: #284C61;
+          --bml-water-foam: #8DC5E0;
           --bml-mailbox-body: #5882A6;
           --bml-mailbox-dark: #3B5B77;
           --bml-mailbox-post: #8C8579;
           --bml-flag: #E06E53;
           --bml-paper: #F7F3EA;
           --bml-paper-stroke: #041068;
+          --bml-seal: #E06E53;
+          --bml-aroma: #F6C94C;
         }
-
-        /* 1. Scrolling Chrome-Dino horizon track (360px repeating tile, -720px total) */
-        .bml-ground-track {
-          animation: bml-ground-scroll var(--bml-dur) linear infinite;
-          will-change: transform;
-        }
-        @keyframes bml-ground-scroll {
-          0%   { transform: translateX(0px); }
-          26%  { transform: translateX(-260px); }
-          38%  { transform: translateX(-260px); }
-          66%  { transform: translateX(-540px); }
-          82%  { transform: translateX(-540px); }
-          100% { transform: translateX(-720px); }
-        }
-
-        /* 2. Slow parallax clouds in background */
-        .bml-clouds {
-          animation: bml-cloud-drift 16s linear infinite;
-          will-change: transform;
-        }
-        @keyframes bml-cloud-drift {
-          0%   { transform: translateX(0px); }
-          100% { transform: translateX(-420px); }
-        }
-
-        /* 3. Character body bounce, pickup lean, and happy hop */
-        .bml-char-body {
-          transform-origin: 124px 118px;
-          animation: bml-body-motion var(--bml-dur) ease-in-out infinite;
-          will-change: transform;
-        }
-        @keyframes bml-body-motion {
-          /* Walking to letter (steps every ~3.25%) */
-          0%   { transform: translateY(0px) rotate(0deg); }
-          3%   { transform: translateY(-3px) rotate(1.2deg); }
-          6.5% { transform: translateY(0px) rotate(-0.8deg); }
-          10%  { transform: translateY(-3px) rotate(1.2deg); }
-          13%  { transform: translateY(0px) rotate(-0.8deg); }
-          16.5%{ transform: translateY(-3px) rotate(1.2deg); }
-          19.5%{ transform: translateY(0px) rotate(-0.8deg); }
-          23%  { transform: translateY(-2.5px) rotate(1deg); }
-          26%  { transform: translateY(0px) rotate(0deg); }
-
-          /* Lean forward to scoop up letter */
-          30%  { transform: translateY(4px) rotate(7deg); }
-          33.5%{ transform: translateY(3px) rotate(6deg); }
-          36.5%{ transform: translateY(-3.5px) rotate(-2deg); }
-          38%  { transform: translateY(0px) rotate(0deg); }
-
-          /* Trotting with letter to mailbox */
-          41.5%{ transform: translateY(-3.2px) rotate(1.4deg); }
-          45%  { transform: translateY(0px) rotate(-0.8deg); }
-          48.5%{ transform: translateY(-3.2px) rotate(1.4deg); }
-          52%  { transform: translateY(0px) rotate(-0.8deg); }
-          55.5%{ transform: translateY(-3.2px) rotate(1.4deg); }
-          59%  { transform: translateY(0px) rotate(-0.8deg); }
-          62.5%{ transform: translateY(-2.8px) rotate(1.2deg); }
-          66%  { transform: translateY(0px) rotate(0deg); }
-
-          /* Delivering letter & joyful little hop */
-          70%  { transform: translateY(1px) rotate(4deg); }
-          74%  { transform: translateY(0px) rotate(2deg); }
-          77.5%{ transform: translateY(-5.5px) rotate(-2deg); }
-          80.5%{ transform: translateY(0px) rotate(0deg); }
-          82%  { transform: translateY(0px) rotate(0deg); }
-
-          /* Walking onward */
-          85.5%{ transform: translateY(-3px) rotate(1.2deg); }
-          89%  { transform: translateY(0px) rotate(-0.8deg); }
-          92.5%{ transform: translateY(-3px) rotate(1.2deg); }
-          96%  { transform: translateY(0px) rotate(-0.8deg); }
-          98.5%{ transform: translateY(-2px) rotate(0.8deg); }
-          100% { transform: translateY(0px) rotate(0deg); }
-        }
-
-        /* 4. Beret subtle secondary follow-through bob */
-        .bml-beret {
-          transform-origin: 108px 66px;
-          animation: bml-beret-bob var(--bml-dur) ease-in-out infinite;
-        }
-        @keyframes bml-beret-bob {
-          0%, 26%, 38%, 66%, 82%, 100% { transform: rotate(0deg); }
-          30%  { transform: rotate(-4deg); }
-          36.5%{ transform: rotate(3.5deg); }
-          77.5%{ transform: rotate(-5deg); }
-          80.5%{ transform: rotate(2deg); }
-        }
-
-        /* 5. Cute occasional eye blink */
-        .bml-eyes {
-          transform-origin: 127px 79px;
-          animation: bml-blink var(--bml-dur) linear infinite;
-        }
-        @keyframes bml-blink {
-          0%, 18%, 20%, 54%, 56%, 100% { transform: scaleY(1); }
-          19%, 55% { transform: scaleY(0.12); }
-        }
-
-        /* 6. Chrome-Dino-style alternating legs (planted during pauses!) */
-        .bml-leg-left {
-          transform-origin: 117px 104px;
-          animation: bml-leg-l var(--bml-dur) linear infinite;
-        }
-        .bml-leg-right {
-          transform-origin: 134px 104px;
-          animation: bml-leg-r var(--bml-dur) linear infinite;
-        }
-        @keyframes bml-leg-l {
-          /* Walk 1: 0% -> 26% */
-          0%   { transform: rotate(18deg) translateY(0px); }
-          3.25%{ transform: rotate(-16deg) translateY(-3px); }
-          6.5% { transform: rotate(18deg) translateY(0px); }
-          9.75%{ transform: rotate(-16deg) translateY(-3px); }
-          13%  { transform: rotate(18deg) translateY(0px); }
-          16.25%{ transform: rotate(-16deg) translateY(-3px); }
-          19.5%{ transform: rotate(18deg) translateY(0px); }
-          22.75%{ transform: rotate(-14deg) translateY(-2.5px); }
-          26%  { transform: rotate(0deg) translateY(0px); }
-          /* Pause 1: 26% -> 38% */
-          38%  { transform: rotate(0deg) translateY(0px); }
-          /* Walk 2: 38% -> 66% */
-          41.5%{ transform: rotate(-17deg) translateY(-3px); }
-          45%  { transform: rotate(18deg) translateY(0px); }
-          48.5%{ transform: rotate(-17deg) translateY(-3px); }
-          52%  { transform: rotate(18deg) translateY(0px); }
-          55.5%{ transform: rotate(-17deg) translateY(-3px); }
-          59%  { transform: rotate(18deg) translateY(0px); }
-          62.5%{ transform: rotate(-14deg) translateY(-2.5px); }
-          66%  { transform: rotate(0deg) translateY(0px); }
-          /* Pause 2: 66% -> 82% (with tiny hop at 77.5%) */
-          75%  { transform: rotate(0deg) translateY(0px); }
-          77.5%{ transform: rotate(10deg) translateY(-4px); }
-          80.5%{ transform: rotate(0deg) translateY(0px); }
-          82%  { transform: rotate(0deg) translateY(0px); }
-          /* Walk 3: 82% -> 100% */
-          85.5%{ transform: rotate(-16deg) translateY(-3px); }
-          89%  { transform: rotate(18deg) translateY(0px); }
-          92.5%{ transform: rotate(-16deg) translateY(-3px); }
-          96%  { transform: rotate(18deg) translateY(0px); }
-          98.5%{ transform: rotate(6deg) translateY(-1px); }
-          100% { transform: rotate(18deg) translateY(0px); }
-        }
-        @keyframes bml-leg-r {
-          /* Walk 1: opposite phase */
-          0%   { transform: rotate(-16deg) translateY(-3px); }
-          3.25%{ transform: rotate(18deg) translateY(0px); }
-          6.5% { transform: rotate(-16deg) translateY(-3px); }
-          9.75%{ transform: rotate(18deg) translateY(0px); }
-          13%  { transform: rotate(-16deg) translateY(-3px); }
-          16.25%{ transform: rotate(18deg) translateY(0px); }
-          19.5%{ transform: rotate(-16deg) translateY(-3px); }
-          22.75%{ transform: rotate(16deg) translateY(0px); }
-          26%  { transform: rotate(0deg) translateY(0px); }
-          /* Pause 1 */
-          38%  { transform: rotate(0deg) translateY(0px); }
-          /* Walk 2 */
-          41.5%{ transform: rotate(18deg) translateY(0px); }
-          45%  { transform: rotate(-17deg) translateY(-3px); }
-          48.5%{ transform: rotate(18deg) translateY(0px); }
-          52%  { transform: rotate(-17deg) translateY(-3px); }
-          55.5%{ transform: rotate(18deg) translateY(0px); }
-          59%  { transform: rotate(-17deg) translateY(-3px); }
-          62.5%{ transform: rotate(16deg) translateY(0px); }
-          66%  { transform: rotate(0deg) translateY(0px); }
-          /* Pause 2 */
-          75%  { transform: rotate(0deg) translateY(0px); }
-          77.5%{ transform: rotate(-10deg) translateY(-4px); }
-          80.5%{ transform: rotate(0deg) translateY(0px); }
-          82%  { transform: rotate(0deg) translateY(0px); }
-          /* Walk 3 */
-          85.5%{ transform: rotate(18deg) translateY(0px); }
-          89%  { transform: rotate(-16deg) translateY(-3px); }
-          92.5%{ transform: rotate(18deg) translateY(0px); }
-          96%  { transform: rotate(-16deg) translateY(-3px); }
-          98.5%{ transform: rotate(-6deg) translateY(-1.5px); }
-          100% { transform: rotate(-16deg) translateY(-3px); }
-        }
-
-        /* 7. Arms: right arm reaches down to pick up, holds letter, slides into mailbox */
-        .bml-arm-right {
-          transform-origin: 145px 81px;
-          animation: bml-arm-r-anim var(--bml-dur) ease-in-out infinite;
-        }
-        @keyframes bml-arm-r-anim {
-          0%, 24% { transform: rotate(0deg); }
-          /* Reach down to scoop letter */
-          30.5%   { transform: rotate(62deg); }
-          33.5%   { transform: rotate(56deg); }
-          /* Lift letter up into carry position */
-          37.5%, 66% { transform: rotate(16deg); }
-          /* Reach forward to slide letter into mailbox */
-          72%     { transform: rotate(24deg) translateX(4px); }
-          76%     { transform: rotate(-14deg); }
-          /* Cheerful wave/rest */
-          82%, 100% { transform: rotate(0deg); }
-        }
-
-        .bml-arm-left {
-          transform-origin: 109px 84px;
-          animation: bml-arm-l-anim var(--bml-dur) ease-in-out infinite;
-        }
-        @keyframes bml-arm-l-anim {
-          0%, 26%, 38%, 66%, 82%, 100% { transform: rotate(0deg); }
-          13%, 52%, 91% { transform: rotate(7deg); }
-          30.5% { transform: rotate(-14deg); }
-          77.5% { transform: rotate(16deg); }
-        }
-
-        /* 8. Letter lifecycle:
-              0%->26%: rests on ground scrolling from x=422 to x=162
-             26%->38%: scooped up from ground (162, 117) to carried hand (162, 79)
-             38%->66%: carried smoothly with gentle walk bob
-             66%->74%: slides forward into mailbox slot (193, 76) and vanishes inside
-             74%->100%: hidden until next loop
-        */
-        .bml-letter {
-          transform-origin: 0px 0px;
-          animation: bml-letter-path var(--bml-dur) linear infinite;
-          will-change: transform, opacity;
-        }
-        @keyframes bml-letter-path {
-          0%     { transform: translate(422px, 116px) rotate(-4deg); opacity: 1; }
-          26%    { transform: translate(162px, 116px) rotate(-4deg); opacity: 1; }
-          31%    { transform: translate(162px, 116px) rotate(-4deg); opacity: 1; }
-          33.5%  { transform: translate(163px, 108px) rotate(-10deg); opacity: 1; }
-          37%    { transform: translate(162px, 77px)  rotate(-8deg); opacity: 1; }
-          38%    { transform: translate(162px, 80px)  rotate(-6deg); opacity: 1; }
-
-          /* Carried bob in sync with steps */
-          41.5%  { transform: translate(162px, 77px)  rotate(-4deg); opacity: 1; }
-          45%    { transform: translate(162px, 80px)  rotate(-7deg); opacity: 1; }
-          48.5%  { transform: translate(162px, 77px)  rotate(-4deg); opacity: 1; }
-          52%    { transform: translate(162px, 80px)  rotate(-7deg); opacity: 1; }
-          55.5%  { transform: translate(162px, 77px)  rotate(-4deg); opacity: 1; }
-          59%    { transform: translate(162px, 80px)  rotate(-7deg); opacity: 1; }
-          62.5%  { transform: translate(162px, 77.5px) rotate(-5deg); opacity: 1; }
-          66%    { transform: translate(162px, 80px)  rotate(-6deg); opacity: 1; }
-
-          /* Slide into open mailbox */
-          69.5%  { transform: translate(166px, 78px)  rotate(-2deg); opacity: 1; }
-          73.5%  { transform: translate(190px, 77px)  rotate(0deg) scale(0.86); opacity: 1; }
-          75.5%  { transform: translate(198px, 77px)  rotate(0deg) scale(0.65); opacity: 0; }
-          99.9%  { transform: translate(198px, 77px)  rotate(0deg) scale(0.65); opacity: 0; }
-          100%   { transform: translate(422px, 116px) rotate(-4deg); opacity: 0; }
-        }
-
-        /* 9. Mailbox scrolling in from off-screen right at 38%->66%, pausing 66%->82%, exiting left 82%->100% */
-        .bml-mailbox {
-          animation: bml-mailbox-move var(--bml-dur) linear infinite;
-          will-change: transform, opacity;
-        }
-        @keyframes bml-mailbox-move {
-          0%, 37.9% { transform: translateX(462px); opacity: 0; }
-          38%       { transform: translateX(462px); opacity: 1; }
-          66%       { transform: translateX(182px); opacity: 1; }
-          82%       { transform: translateX(182px); opacity: 1; }
-          100%      { transform: translateX(2px);   opacity: 1; }
-        }
-
-        /* 10. Mailbox door flap swings open to receive letter, then snaps shut */
-        .bml-mailbox-door {
-          transform-origin: 4px 86px;
-          animation: bml-door-swing var(--bml-dur) ease-in-out infinite;
-        }
-        @keyframes bml-door-swing {
-          0%, 66.5% { transform: rotate(0deg); }
-          69.5%, 75.5% { transform: rotate(-92deg); }
-          77.5%, 100%  { transform: rotate(0deg); }
-        }
-
-        /* 11. Mailbox red flag flips up proudly once letter is inside */
-        .bml-mailbox-flag {
-          transform-origin: 22px 76px;
-          animation: bml-flag-pop var(--bml-dur) cubic-bezier(0.34, 1.56, 0.64, 1) infinite;
-        }
-        @keyframes bml-flag-pop {
-          0%, 75.5% { transform: rotate(90deg); }
-          80%, 100% { transform: rotate(0deg); }
-        }
-
-        /* 12. Celebratory sparkles above mailbox when flag pops up */
-        .bml-sparkles {
-          transform-origin: 20px 58px;
-          animation: bml-sparkle-pop var(--bml-dur) ease-out infinite;
-        }
-        @keyframes bml-sparkle-pop {
-          0%, 76% { opacity: 0; transform: scale(0.4) translateY(4px); }
-          78.5%   { opacity: 1; transform: scale(1.08) translateY(-2px); }
-          83%     { opacity: 0; transform: scale(1.25) translateY(-7px); }
-          100%    { opacity: 0; transform: scale(1.25) translateY(-7px); }
-        }
-
-        /* Smooth overlay & catchphrase fade-in */
         .bml-overlay-in {
           animation: bml-fade-in 200ms ease-out both;
         }
@@ -435,307 +763,460 @@ export const BeretMailLoader: React.FC<BeretMailLoaderProps> = ({
           from { opacity: 0; transform: translateY(3px); }
           to   { opacity: 1; transform: translateY(0); }
         }
-
-        /* Respect Windows "Show animations in Windows" accessibility setting */
-        @media (prefers-reduced-motion: reduce) {
-          .bml-ground-track,
-          .bml-clouds,
-          .bml-char-body,
-          .bml-beret,
-          .bml-eyes,
-          .bml-leg-left,
-          .bml-leg-right,
-          .bml-arm-right,
-          .bml-arm-left,
-          .bml-letter,
-          .bml-mailbox,
-          .bml-mailbox-door,
-          .bml-mailbox-flag,
-          .bml-sparkles {
-            animation-duration: 0.001ms !important;
-            animation-iteration-count: 1 !important;
-          }
-        }
       `}</style>
 
       <svg
-        className="bml-root overflow-visible"
+        className="bml-stage w-full max-w-[94vw] h-auto overflow-visible"
+        style={{ maxWidth: width }}
         width={width}
         height={height}
-        viewBox="0 0 420 156"
+        viewBox={`0 0 ${STAGE_W} ${STAGE_H}`}
         fill="none"
         xmlns="http://www.w3.org/2000/svg"
         aria-hidden="true"
       >
         <defs>
-          {/* Soft horizontal edge fade so the Dino-style horizon blends cleanly into any canvas */}
           <linearGradient id="bml-edge-fade" x1="0" y1="0" x2="1" y2="0">
             <stop offset="0%" stopColor="white" stopOpacity="0" />
-            <stop offset="9%" stopColor="white" stopOpacity="1" />
-            <stop offset="91%" stopColor="white" stopOpacity="1" />
+            <stop offset="7%" stopColor="white" stopOpacity="1" />
+            <stop offset="93%" stopColor="white" stopOpacity="1" />
             <stop offset="100%" stopColor="white" stopOpacity="0" />
           </linearGradient>
           <mask id="bml-stage-mask">
-            <rect x="0" y="0" width="420" height="156" fill="url(#bml-edge-fade)" />
+            <rect x="0" y="0" width={STAGE_W} height={STAGE_H} fill="url(#bml-edge-fade)" />
           </mask>
-
-          {/* Subtle crescent shadow clip matching original character shading */}
-          <clipPath id="bml-body-clip">
-            <path d="M123.5 60.5 C135.5 60.5 145.5 70.2 146 83.2 C146.5 96.5 137.5 104.2 124.2 104.2 C109.2 104.2 101.8 95.8 102.2 82.8 C102.6 71.5 111.5 60.5 123.5 60.5 Z" />
+          <clipPath id="bml-water-clip">
+            <path d="M12 194 Q46 230 95 230 Q144 230 178 194 Z" />
           </clipPath>
         </defs>
 
         <g mask="url(#bml-stage-mask)">
-          {/* Minimal Chrome-Dino style drifting background clouds */}
-          <g className="bml-clouds" stroke="var(--bml-cloud)" strokeWidth="1.5" strokeLinecap="round">
-            {[0, 420].map((offset) => (
+          {/* 1. Drifting minimalist clouds */}
+          <g ref={cloudsRef} stroke="var(--bml-cloud)" strokeWidth="1.6" strokeLinecap="round">
+            {[0, STAGE_W].map((offset) => (
               <g key={offset} transform={`translate(${offset}, 0)`}>
-                <path d="M58 34 h22 c3 0 5-2 5-4.5 c0-2.4-1.8-4.3-4.2-4.5 c-0.8-3.6-4-6.2-7.8-6.2 c-3.5 0-6.5 2.2-7.6 5.4 c-0.8-0.3-1.6-0.4-2.4-0.4 c-3.2 0-5.8 2.4-6 5.5 c-2.2 0.4-3.8 2.2-3.8 4.4 c0 0.1 0 0.2 0 0.3 h4.8 z" />
-                <path d="M242 24 h18 c2.4 0 4.2-1.6 4.2-3.7 c0-2-1.5-3.6-3.5-3.7 c-0.7-2.9-3.3-5-6.4-5 c-2.9 0-5.4 1.8-6.2 4.4 c-2.5 0.2-4.5 2.1-4.7 4.5 c-1.8 0.3-3.1 1.7-3.1 3.5 h1.7 z" />
-                <path d="M358 42 h16 c2.1 0 3.6-1.4 3.6-3.2 c0-1.7-1.3-3.1-3-3.2 c-0.6-2.5-2.8-4.3-5.4-4.3 c-2.5 0-4.6 1.5-5.3 3.8 c-2.1 0.1-3.8 1.8-4 3.8 c-1.5 0.3-2.6 1.5-2.6 3.1 h0.7 z" />
+                <path d="M74 44 h26 c3.5 0 6-2.4 6-5.2 c0-2.8-2.2-5-5-5.2 c-1-4.2-4.6-7.2-9-7.2 c-4 0-7.6 2.6-8.8 6.2 c-1-0.3-1.8-0.5-2.8-0.5 c-3.8 0-6.8 2.8-7 6.4 c-2.5 0.5-4.4 2.5-4.4 5.1 c0 0.2 0 0.3 0 0.4 h5 z" />
+                <path d="M294 30 h22 c2.8 0 5-2 5-4.4 c0-2.4-1.8-4.2-4.2-4.4 c-0.8-3.4-3.8-6-7.6-6 c-3.4 0-6.4 2.2-7.4 5.2 c-3 0.2-5.4 2.5-5.6 5.4 c-2.1 0.4-3.6 2-3.6 4.2 h1.4 z" />
+                <path d="M510 50 h20 c2.5 0 4.4-1.7 4.4-3.8 c0-2-1.6-3.7-3.6-3.8 c-0.7-3-3.4-5.2-6.6-5.2 c-3 0-5.6 1.8-6.4 4.5 c-2.5 0.2-4.6 2.2-4.8 4.6 c-1.8 0.3-3.2 1.8-3.2 3.7 h0.2 z" />
               </g>
             ))}
           </g>
 
-          {/* Chrome-Dino horizon line + scrolling pebbles, dashes, and ground bumps */}
+          {/* 2. Continuous Chrome-Dino horizon line + scrolling ground texture */}
           <line
             x1="0"
-            y1="126"
-            x2="420"
-            y2="126"
+            y1={GROUND_Y}
+            x2={STAGE_W}
+            y2={GROUND_Y}
             stroke="var(--bml-ground)"
-            strokeWidth="1.5"
+            strokeWidth="1.6"
             strokeLinecap="round"
           />
 
-          <g className="bml-ground-track" stroke="var(--bml-ground)" strokeLinecap="round" fill="none">
+          <g ref={groundRef} stroke="var(--bml-ground)" strokeLinecap="round" fill="none">
             {[0, 360, 720].map((tileX) => (
               <g key={tileX} transform={`translate(${tileX}, 0)`}>
-                {/* Little Dino-style ground humps */}
-                <path d="M44 126 Q50 121.5 56 126" strokeWidth="1.4" fill="var(--bg-canvas, #FBF9F5)" />
-                <path d="M214 126 Q218 123 222 126" strokeWidth="1.4" fill="var(--bg-canvas, #FBF9F5)" />
-                <path d="M312 126 Q319 121.5 326 126" strokeWidth="1.4" fill="var(--bg-canvas, #FBF9F5)" />
+                <path d="M46 194 Q53 189 60 194" strokeWidth="1.4" fill="var(--bg-canvas, #FBF9F5)" />
+                <path d="M214 194 Q219 190.5 224 194" strokeWidth="1.4" fill="var(--bg-canvas, #FBF9F5)" />
+                <path d="M312 194 Q320 189 328 194" strokeWidth="1.4" fill="var(--bg-canvas, #FBF9F5)" />
 
-                {/* Scattered pebbles & dashes below horizon */}
-                <line x1="18" y1="132" x2="26" y2="132" strokeWidth="1.3" />
-                <circle cx="40" cy="136" r="1" fill="var(--bml-ground)" stroke="none" />
-                <line x1="72" y1="133" x2="88" y2="133" strokeWidth="1.3" />
-                <circle cx="104" cy="131" r="1" fill="var(--bml-ground)" stroke="none" />
-                <line x1="126" y1="136" x2="136" y2="136" strokeWidth="1.2" />
-                <circle cx="154" cy="132" r="1.1" fill="var(--bml-ground)" stroke="none" />
-                <line x1="176" y1="134" x2="196" y2="134" strokeWidth="1.3" />
-                <circle cx="212" cy="137" r="0.9" fill="var(--bml-ground)" stroke="none" />
-                <line x1="238" y1="131.5" x2="248" y2="131.5" strokeWidth="1.3" />
-                <circle cx="266" cy="135" r="1.1" fill="var(--bml-ground)" stroke="none" />
-                <line x1="286" y1="133" x2="302" y2="133" strokeWidth="1.2" />
-                <circle cx="336" cy="132" r="1" fill="var(--bml-ground)" stroke="none" />
-                <line x1="346" y1="136" x2="354" y2="136" strokeWidth="1.2" />
+                <line x1="18" y1="202" x2="28" y2="202" strokeWidth="1.3" />
+                <circle cx="42" cy="207" r="1.1" fill="var(--bml-ground)" stroke="none" />
+                <line x1="76" y1="204" x2="96" y2="204" strokeWidth="1.3" />
+                <circle cx="114" cy="201" r="1.1" fill="var(--bml-ground)" stroke="none" />
+                <line x1="138" y1="208" x2="150" y2="208" strokeWidth="1.2" />
+                <circle cx="172" cy="202" r="1.2" fill="var(--bml-ground)" stroke="none" />
+                <line x1="196" y1="205" x2="218" y2="205" strokeWidth="1.3" />
+                <circle cx="236" cy="209" r="1" fill="var(--bml-ground)" stroke="none" />
+                <line x1="258" y1="201.5" x2="270" y2="201.5" strokeWidth="1.3" />
+                <circle cx="292" cy="206" r="1.2" fill="var(--bml-ground)" stroke="none" />
+                <line x1="316" y1="203" x2="334" y2="203" strokeWidth="1.2" />
               </g>
             ))}
           </g>
 
-          {/* ===============================================================
-              MAILBOX (scrolls in from right, opens, receives letter, flag pops)
-              Local origin x=0 sits at mailbox front edge, ground at y=126
-             =============================================================== */}
-          <g className="bml-mailbox">
-            {/* Wooden/slate post */}
-            <rect x="14" y="88" width="5.5" height="38" rx="1.5" fill="var(--bml-mailbox-post)" />
-            {/* Tiny ground shadow under post */}
-            <ellipse cx="17" cy="126" rx="8" ry="1.6" fill="var(--bml-ground)" opacity="0.28" />
+          {/* 3. Wooden Arch Bridge over shimmering blue water */}
+          <g ref={bridgeGroupRef}>
+            <rect x="10" y="190" width="170" height="46" fill="var(--bg-canvas, #FBF9F5)" />
 
-            {/* Mailbox arched body */}
+            <path d="M12 194 Q46 230 95 230 Q144 230 178 194 Z" fill="var(--bml-water)" />
             <path
-              d="M4 88 V73 C4 66 9.5 61 16.5 61 H33 C37.5 61 41 64.5 41 69 V88 H4 Z"
+              d="M22 202 Q56 230 95 230 Q134 230 168 202 Q130 212 95 212 Q60 212 22 202 Z"
+              fill="var(--bml-water-deep)"
+              opacity="0.35"
+            />
+
+            <g clipPath="url(#bml-water-clip)">
+              <path
+                ref={waterWave1Ref}
+                d="M18 204 Q34 200 50 204 T82 204 T114 204 T146 204 T178 204"
+                stroke="var(--bml-water-foam)"
+                strokeWidth="2"
+                strokeLinecap="round"
+                fill="none"
+                opacity="0.85"
+              />
+              <path
+                ref={waterWave2Ref}
+                d="M28 215 Q46 211 64 215 T100 215 T136 215 T172 215"
+                stroke="var(--bml-water-foam)"
+                strokeWidth="1.6"
+                strokeLinecap="round"
+                fill="none"
+                opacity="0.6"
+              />
+            </g>
+
+            <path d="M8 194 Q14 202 22 210" stroke="var(--bml-ground)" strokeWidth="1.6" strokeLinecap="round" />
+            <path d="M182 194 Q176 202 168 210" stroke="var(--bml-ground)" strokeWidth="1.6" strokeLinecap="round" />
+
+            <rect x="44" y="182" width="5" height="36" rx="1.5" fill="var(--bml-wood-dark)" />
+            <rect x="141" y="182" width="5" height="36" rx="1.5" fill="var(--bml-wood-dark)" />
+
+            <path
+              d="M6 182 Q95 156 184 182"
+              stroke="var(--bml-wood-dark)"
+              strokeWidth="2.4"
+              strokeLinecap="round"
+              fill="none"
+            />
+            {[16, 46, 76, 114, 144, 174].map((px) => {
+              const u = px / BRIDGE_WIDTH;
+              const deckY = GROUND_Y - BRIDGE_ARCH_H * Math.sin(Math.PI * u);
+              return (
+                <line
+                  key={px}
+                  x1={px}
+                  y1={deckY - 12}
+                  x2={px}
+                  y2={deckY + 2}
+                  stroke="var(--bml-wood-dark)"
+                  strokeWidth="2.2"
+                  strokeLinecap="round"
+                />
+              );
+            })}
+
+            <path
+              d="M0 194 Q95 169 190 194 L190 201 Q95 176 0 201 Z"
+              fill="var(--bml-wood)"
+              stroke="var(--bml-wood-dark)"
+              strokeWidth="1.3"
+              strokeLinejoin="round"
+            />
+          </g>
+
+          {/* 4. Rock #1 — Rounded mossy boulder */}
+          <g ref={rock1Ref}>
+            <ellipse cx="0" cy="194.5" rx="22" ry="2.6" fill="var(--bml-ground)" opacity="0.24" />
+            <path
+              d="M-20 194 C-21 181 -12 169 -1 169 C11 169 20 180 20 194 Z"
+              fill="var(--bml-rock)"
+              stroke="var(--bml-rock-dark)"
+              strokeWidth="1.3"
+              strokeLinejoin="round"
+            />
+            <path
+              d="M-19 193 C-15 188 -6 187 4 189 C11 190 16 191 19 193 Z"
+              fill="var(--bml-rock-dark)"
+              opacity="0.45"
+            />
+            <path
+              d="M-22 194 L-25 187 M-19 194 L-20 188"
+              stroke="var(--bml-grass)"
+              strokeWidth="1.5"
+              strokeLinecap="round"
+            />
+          </g>
+
+          {/* 5. Rock #2 — Twin stepping boulders */}
+          <g ref={rock2Ref}>
+            <ellipse cx="0" cy="194.5" rx="24" ry="2.6" fill="var(--bml-ground)" opacity="0.24" />
+            <path
+              d="M-22 194 C-22 184 -15 176 -6 176 C2 176 7 184 7 194 Z"
+              fill="var(--bml-rock)"
+              stroke="var(--bml-rock-dark)"
+              strokeWidth="1.3"
+            />
+            <path
+              d="M-2 194 C-2 180 6 171 14 172 C21 173 24 183 23 194 Z"
+              fill="var(--bml-rock)"
+              stroke="var(--bml-rock-dark)"
+              strokeWidth="1.3"
+            />
+            <path
+              d="M23 194 L27 187 M21 194 L23 188"
+              stroke="var(--bml-grass)"
+              strokeWidth="1.5"
+              strokeLinecap="round"
+            />
+          </g>
+
+          {/* 6. Classic Mailbox */}
+          <g ref={mailboxGroupRef}>
+            <rect x="18" y="150" width="6.5" height="44" rx="1.8" fill="var(--bml-mailbox-post)" />
+            <ellipse cx="21" cy="194.2" rx="10" ry="2" fill="var(--bml-ground)" opacity="0.28" />
+
+            <path
+              d="M6 150 V132 C6 123.5 12.5 117.5 21 117.5 H41 C46.5 117.5 51 122 51 127.5 V150 H6 Z"
               fill="var(--bml-mailbox-body)"
             />
-            {/* Dark interior opening (visible when front door swings down) */}
             <path
-              d="M4 88 V73 C4 67.8 7.5 64 11.5 64 C14.5 64 16 67 16 73 V88 H4 Z"
+              d="M6 150 V132 C6 126 10.2 121.5 15 121.5 C18.8 121.5 20.5 125.2 20.5 132 V150 H6 Z"
               fill="var(--bml-mailbox-dark)"
             />
-            {/* Subtle highlight ridge along top */}
             <path
-              d="M15 64 H32.5 C35 64 37.5 66 38 68.5"
+              d="M19 121 H40.5 C43.5 121 46.5 123.5 47.2 126.5"
               stroke="white"
-              strokeOpacity="0.22"
-              strokeWidth="1.4"
+              strokeOpacity="0.24"
+              strokeWidth="1.6"
               strokeLinecap="round"
             />
 
-            {/* Swinging front door flap */}
-            <g className="bml-mailbox-door">
+            <g ref={mailboxDoorRef}>
               <path
-                d="M4 88 V73 C4 67.5 6.8 63.5 9.2 63.5 C10.4 63.5 11.2 65 11.2 68 V88 H4 Z"
+                d="M6 150 V132 C6 125.2 9.4 120.5 12.2 120.5 C13.8 120.5 14.8 122.5 14.8 126 V150 H6 Z"
                 fill="var(--bml-mailbox-body)"
                 stroke="var(--bml-mailbox-dark)"
-                strokeWidth="1"
+                strokeWidth="1.1"
               />
-              {/* Tiny door knob */}
-              <circle cx="6.2" cy="74" r="1.2" fill="var(--bml-paper)" />
+              <circle cx="8.6" cy="133" r="1.4" fill="var(--bml-paper)" />
             </g>
 
-            {/* Red mailbox flag */}
-            <g className="bml-mailbox-flag">
+            <g ref={mailboxFlagRef}>
               <line
-                x1="22"
-                y1="76"
-                x2="22"
-                y2="56"
+                x1="28"
+                y1="136"
+                x2="28"
+                y2="112"
                 stroke="var(--bml-flag)"
-                strokeWidth="2.2"
+                strokeWidth="2.6"
                 strokeLinecap="round"
               />
-              <path d="M22 55.5 H31 V61.5 H22 Z" fill="var(--bml-flag)" />
-              <circle cx="22" cy="76" r="2" fill="var(--bml-mailbox-dark)" />
+              <path d="M28 111.5 H39 V119 H28 Z" fill="var(--bml-flag)" />
+              <circle cx="28" cy="136" r="2.4" fill="var(--bml-mailbox-dark)" />
             </g>
 
-            {/* Celebratory sparkle ticks when flag pops up */}
-            <g className="bml-sparkles" stroke="var(--bml-flag)" strokeWidth="1.6" strokeLinecap="round">
-              <line x1="20" y1="49" x2="20" y2="43" />
-              <line x1="12" y1="53" x2="8" y2="49" />
-              <line x1="29" y1="52" x2="34" y2="48" />
+            <g ref={sparklesRef} opacity="0" stroke="var(--bml-flag)" strokeWidth="2" strokeLinecap="round">
+              <line x1="0" y1="0" x2="0" y2="-8" />
+              <line x1="-10" y1="4" x2="-15" y2="-1" />
+              <line x1="10" y1="4" x2="15" y2="-1" />
             </g>
           </g>
 
-          {/* ===============================================================
-              CHARACTER — Exact vector match to uploaded beret character
-              Colors sampled directly from original image:
-                Body: #BFF1FE  |  Body shadow: #B5ECFB
-                Beret: #041068 |  Beret shadow: #000A54
-                Eyes/Smile/Arms: #041068  |  Legs: #0A0D18
-             =============================================================== */}
-          <g>
-            {/* Soft contact shadow on the horizon line */}
-            <ellipse cx="125" cy="126.2" rx="18" ry="2.2" fill="var(--bml-ground)" opacity="0.22" />
+          {/* 7. Ground / Bridge contact shadows */}
+          <ellipse ref={chefShadowRef} cx="0" cy="0.5" rx="18" ry="2.6" fill="var(--bml-ground)" opacity="0.22" />
+          <ellipse ref={cheerShadowRef} cx="0" cy="0.5" rx="19" ry="2.6" fill="var(--bml-ground)" opacity="0.22" />
+          <ellipse ref={beretShadowRef} cx="0" cy="0.5" rx="19" ry="2.6" fill="var(--bml-ground)" opacity="0.22" />
 
-            {/* Alternating legs (behind body bottom) */}
+          {/* =================================================================
+              8. ARTICULATED 3-CHARACTER PARADE (Exact cutout artwork + rigged limbs!)
+             ================================================================= */}
+
+          {/* THIRD IN LINE: TALL FRENCH CHEF (height ~122px, periodically smells his cheese!) */}
+          <g ref={chefGroupRef}>
+            {/* Articulated legs */}
             <path
-              className="bml-leg-left"
-              d="M117.5 103.5 C118.2 111 117.2 118.5 114.6 125.2"
+              ref={chefLegLRef}
+              d="M-9 -26 C-11 -18 -13 -9 -13.5 0"
               stroke="#0A0D18"
-              strokeWidth="1.35"
+              strokeWidth="1.5"
               strokeLinecap="round"
               fill="none"
             />
             <path
-              className="bml-leg-right"
-              d="M134.8 103.5 C136.6 110.5 137.8 118.2 138.8 125.2"
+              ref={chefLegRRef}
+              d="M9 -26 C11.5 -18 13.5 -9 14.5 0"
               stroke="#0A0D18"
-              strokeWidth="1.35"
+              strokeWidth="1.5"
               strokeLinecap="round"
               fill="none"
             />
-
-            {/* Main animated body + face + beret + arms */}
-            <g className="bml-char-body">
-              {/* Right arm (behind letter when carrying, sweeps to pick up & deliver) */}
-              <path
-                className="bml-arm-right"
-                d="M145.6 81.2 C151.2 79.8 155.2 75.5 156.4 69.2"
-                stroke="#041068"
-                strokeWidth="1.3"
-                strokeLinecap="round"
-                fill="none"
-              />
-
-              {/* Light-blue blob body (#BFF1FE) */}
-              <path
-                d="M123.5 60.5 C135.5 60.5 145.5 70.2 146 83.2 C146.5 96.5 137.5 104.2 124.2 104.2 C109.2 104.2 101.8 95.8 102.2 82.8 C102.6 71.5 111.5 60.5 123.5 60.5 Z"
-                fill="#BFF1FE"
-              />
-
-              {/* Subtle crescent inner shading along bottom-left (#B5ECFB) */}
-              <g clipPath="url(#bml-body-clip)">
+            <g ref={chefBodyRef}>
+              {/* Left arm */}
+              <g ref={chefArmLRef}>
                 <path
-                  d="M101 76 C103.5 91.5 113.5 101.2 132 102.4 C139 102.8 144 101.5 147 99 L147 108 L99 108 Z"
-                  fill="#B5ECFB"
+                  d="M-24 -60 C-31 -56 -37 -58 -42 -63"
+                  stroke="#041068"
+                  strokeWidth="1.45"
+                  strokeLinecap="round"
+                  fill="none"
                 />
               </g>
-
-              {/* Left arm (starts slightly inside left body contour, curving out & up) */}
-              <path
-                className="bml-arm-left"
-                d="M109.8 84.4 C104.5 87.2 99.6 86.4 95.8 83.2"
-                stroke="#041068"
-                strokeWidth="1.3"
-                strokeLinecap="round"
-                fill="none"
+              {/* Exact tall Chef body + pleated hat + mustache */}
+              <image
+                href={chefBodyImg}
+                x="-28"
+                y="-124"
+                width="56"
+                height="98"
+                preserveAspectRatio="xMidYMax meet"
               />
-
-              {/* Eyes (exact tilt & spacing from original) */}
-              <g className="bml-eyes">
-                <ellipse
-                  cx="120.2"
-                  cy="79.5"
-                  rx="1.25"
-                  ry="1.75"
-                  transform="rotate(-8 120.2 79.5)"
-                  fill="#041068"
+              {/* Right arm holding exact golden Swiss cheese wedge (lifts to smell!) */}
+              <g ref={chefArmRRef}>
+                <path
+                  d="M24 -60 C32 -62 37 -68 39 -76"
+                  stroke="#041068"
+                  strokeWidth="1.45"
+                  strokeLinecap="round"
+                  fill="none"
                 />
-                <ellipse
-                  cx="134.5"
-                  cy="77.2"
-                  rx="1.25"
-                  ry="1.75"
-                  transform="rotate(-8 134.5 77.2)"
-                  fill="#041068"
+                <image
+                  href={chefCheeseImg}
+                  x="29"
+                  y="-92"
+                  width="21"
+                  height="19"
+                  preserveAspectRatio="xMidYMid meet"
                 />
               </g>
+              {/* Subtle aromatic cheese scent curls when sniffing */}
+              <g ref={chefAromaRef} opacity="0" stroke="var(--bml-aroma)" strokeWidth="1.3" strokeLinecap="round" fill="none">
+                <path d="M0 0 Q-3 -4 0 -8" />
+                <path d="M6 2 Q9 -2 6 -6" />
+              </g>
+            </g>
+          </g>
 
-              {/* Tiny delicate curved smile */}
-              <path
-                d="M126.6 82.0 C127.8 82.5 129.0 81.8 129.4 80.7"
-                stroke="#041068"
-                strokeWidth="1.05"
-                strokeLinecap="round"
-                fill="none"
+          {/* SECOND IN LINE: CHEERLEADER (shaking her exact pastel-blue pom-poms!) */}
+          <g ref={cheerGroupRef}>
+            <path
+              ref={cheerLegLRef}
+              d="M-8 -22 C-9 -14 -9.5 -7 -8.5 0"
+              stroke="#0A0D18"
+              strokeWidth="1.45"
+              strokeLinecap="round"
+              fill="none"
+            />
+            <path
+              ref={cheerLegRRef}
+              d="M9 -22 C13 -16 17 -8 20 -1"
+              stroke="#0A0D18"
+              strokeWidth="1.45"
+              strokeLinecap="round"
+              fill="none"
+            />
+            <g ref={cheerBodyRef}>
+              {/* Left arm + exact left pom-pom */}
+              <g ref={cheerArmLRef}>
+                <path
+                  d="M-23 -44 C-31 -46 -35 -52 -36 -60"
+                  stroke="#041068"
+                  strokeWidth="1.4"
+                  strokeLinecap="round"
+                  fill="none"
+                />
+                <image
+                  href={pomLeftImg}
+                  x="-50"
+                  y="-74"
+                  width="26"
+                  height="26"
+                  preserveAspectRatio="xMidYMid meet"
+                />
+              </g>
+              {/* Right arm + exact right pom-pom */}
+              <g ref={cheerArmRRef}>
+                <path
+                  d="M23 -44 C31 -46 35 -52 36 -60"
+                  stroke="#041068"
+                  strokeWidth="1.4"
+                  strokeLinecap="round"
+                  fill="none"
+                />
+                <image
+                  href={pomRightImg}
+                  x="24"
+                  y="-75"
+                  width="26"
+                  height="26"
+                  preserveAspectRatio="xMidYMid meet"
+                />
+              </g>
+              {/* Exact pastel-pink Cheerleader body + face */}
+              <image
+                href={cheerleaderBodyImg}
+                x="-26"
+                y="-76"
+                width="52"
+                height="55"
+                preserveAspectRatio="xMidYMax meet"
               />
+            </g>
+          </g>
 
-              {/* Navy beret (#041068) with darker underside band (#000A54) & curved nub */}
-              <g className="bml-beret">
-                {/* Beret stem / nub */}
+          {/* LEADER IN FRONT: LIGHT-BLUE BERET GUY (reaches down to grab & deliver letter!) */}
+          <g ref={beretGroupRef}>
+            <path
+              ref={beretLegLRef}
+              d="M-9 -22 C-8.5 -14 -9.5 -7 -12 0"
+              stroke="#0A0D18"
+              strokeWidth="1.45"
+              strokeLinecap="round"
+              fill="none"
+            />
+            <path
+              ref={beretLegRRef}
+              d="M10 -22 C12 -14 13.5 -7 14.5 0"
+              stroke="#0A0D18"
+              strokeWidth="1.45"
+              strokeLinecap="round"
+              fill="none"
+            />
+            <g ref={beretBodyRef}>
+              {/* Right arm (behind letter when carrying, reaches down to pick it up!) */}
+              <g ref={beretArmRRef}>
                 <path
-                  d="M105.8 61.8 C103.6 60.4 101.8 60.5 101.5 59.3 C101.3 58.3 102.9 57.6 104.5 58.8 C105.4 59.5 106.2 60.4 107.2 61.1 Z"
-                  fill="#041068"
+                  d="M24 -48 C32 -50 37 -56 39 -65"
+                  stroke="#041068"
+                  strokeWidth="1.4"
+                  strokeLinecap="round"
+                  fill="none"
                 />
-                {/* Main beret cap */}
+              </g>
+              {/* Exact light-blue Beret body + navy beret + face */}
+              <image
+                href={beretBodyImg}
+                x="-29"
+                y="-77"
+                width="58"
+                height="56"
+                preserveAspectRatio="xMidYMax meet"
+              />
+              {/* Left arm */}
+              <g ref={beretArmLRef}>
                 <path
-                  d="M102.2 75.5 C99.4 73.2 100.4 66.2 105.2 61.2 C110.2 56.0 118.2 53.8 121.0 56.2 C123.2 58.1 121.0 61.6 116.4 66.2 C111.5 71.1 105.4 77.8 102.2 75.5 Z"
-                  fill="#041068"
-                />
-                {/* Underside shadow band (#000A54) */}
-                <path
-                  d="M101.4 74.6 C100.1 72.8 100.5 70.1 101.5 68.5 C103.5 71.8 108.5 70.5 113.6 66.2 C115.4 64.7 116.6 63.4 117.4 62.4 C113.5 67.6 106.6 76.2 102.4 75.6 C102.0 75.5 101.7 75.1 101.4 74.6 Z"
-                  fill="#000A54"
+                  d="M-21 -44 C-28 -40 -34 -42 -39 -47"
+                  stroke="#041068"
+                  strokeWidth="1.4"
+                  strokeLinecap="round"
+                  fill="none"
                 />
               </g>
             </g>
           </g>
 
-          {/* ===============================================================
-              THE LETTER (envelope with crisp V-fold & tiny wax seal)
-             =============================================================== */}
-          <g className="bml-letter">
+          {/* 9. Sealed Manuscript Envelope */}
+          <g ref={letterRef}>
             <rect
-              x="-9.5"
-              y="-6.5"
-              width="19"
-              height="13"
-              rx="1.8"
+              x="-11.5"
+              y="-8"
+              width="23"
+              height="16"
+              rx="2.2"
               fill="var(--bml-paper)"
               stroke="var(--bml-paper-stroke)"
-              strokeWidth="1.2"
+              strokeWidth="1.4"
             />
             <path
-              d="M-9 -5.8 L0 1.2 L9 -5.8"
+              d="M-11 -7 L0 1.5 L11 -7"
               stroke="var(--bml-paper-stroke)"
-              strokeWidth="1.15"
+              strokeWidth="1.3"
               strokeLinecap="round"
               strokeLinejoin="round"
               fill="none"
             />
-            <circle cx="0" cy="1.2" r="1.8" fill="var(--bml-seal)" />
+            <circle cx="0" cy="1.6" r="2.2" fill="var(--bml-seal)" />
           </g>
         </g>
       </svg>
@@ -743,13 +1224,13 @@ export const BeretMailLoader: React.FC<BeretMailLoaderProps> = ({
       {displayedLabel && (
         <p
           key={displayedLabel}
-          className="mt-3 text-base font-serif-book tracking-wide text-[var(--ink-primary,#1F1C18)] bml-phrase-fade"
+          className="mt-3 text-base font-serif-book tracking-wide text-[var(--ink-primary,#1F1C18)] text-center bml-phrase-fade"
         >
           {displayedLabel}
         </p>
       )}
       {sublabel && (
-        <p className="mt-1 text-xs text-[var(--ink-muted,#938C80)]">
+        <p className="mt-1 text-xs text-[var(--ink-muted,#938C80)] text-center">
           {sublabel}
         </p>
       )}
@@ -757,7 +1238,7 @@ export const BeretMailLoader: React.FC<BeretMailLoaderProps> = ({
         <button
           type="button"
           onClick={onCancel}
-          className="mt-5 px-3 py-1 rounded-md border border-[var(--border-strong,rgba(31,28,24,0.16))] text-xs text-[var(--ink-secondary,#635D53)] hover:text-[var(--ink-primary,#1F1C18)] hover:bg-[var(--hover,rgba(31,28,24,0.045))] transition-colors cursor-pointer"
+          className="mt-5 px-3.5 py-1.5 rounded-md border border-[var(--border-strong,rgba(31,28,24,0.16))] text-xs text-[var(--ink-secondary,#635D53)] hover:text-[var(--ink-primary,#1F1C18)] hover:bg-[var(--hover,rgba(31,28,24,0.045))] transition-colors cursor-pointer"
         >
           Cancel
         </button>
@@ -767,7 +1248,8 @@ export const BeretMailLoader: React.FC<BeretMailLoaderProps> = ({
 };
 
 /**
- * Automatically overlays the entire app whenever any AI call in `aiClient` is active.
+ * Automatically overlays the entire app whenever any AI call in `aiClient` is active,
+ * featuring all three characters walking together on their letter-delivery adventure!
  */
 export const GlobalAILoadingOverlay: React.FC = () => {
   const { activeCount, canCancel } = useSyncExternalStore(
@@ -782,7 +1264,7 @@ export const GlobalAILoadingOverlay: React.FC = () => {
     <BeretMailLoader
       fullscreen
       rotatePhrases
-      width={440}
+      width={720}
       onCancel={canCancel ? cancelActiveAI : undefined}
     />
   );

@@ -25,6 +25,7 @@ function createWindow() {
     minWidth: 940,
     minHeight: 620,
     title: 'Alle',
+    icon: path.join(__dirname, '..', 'build', 'icon.png'),
     backgroundColor: '#FBF9F5',
     autoHideMenuBar: true,
     show: false,

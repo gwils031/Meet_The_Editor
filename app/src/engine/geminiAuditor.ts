@@ -65,7 +65,7 @@ function parseJsonResponse<T>(raw: string | null | undefined): T {
     return JSON.parse(repaired) as T;
   } catch (err) {
     console.error(
-      '[Folio AI] JSON parse & jsonrepair failed:',
+      '[Alle AI] JSON parse & jsonrepair failed:',
       err,
       'Preview:',
       slice.slice(0, 500)
@@ -87,7 +87,7 @@ async function runAndParseJson<T>(
     return parseJsonResponse<T>(firstRaw);
   } catch (parseErr) {
     if (options?.signal?.aborted) throw parseErr;
-    console.warn('[Folio AI] Malformed JSON on first attempt, retrying once:', parseErr);
+    console.warn('[Alle AI] Malformed JSON on first attempt, retrying once:', parseErr);
     options?.onProgress?.({
       stage: 'fallback',
       model: tier === 'fast' ? config.fastModel : config.reasoningModel,
@@ -990,7 +990,7 @@ async function runParallelContinuityCritics(
       }
     ).catch((err) => {
       if (options?.signal?.aborted) throw err;
-      console.warn('[Folio Continuity] Timeline pass failed:', err);
+      console.warn('[Alle Continuity] Timeline pass failed:', err);
       return { conflicts: [] as RawConflict[] };
     }),
     runAndParseJson<{ conflicts?: RawConflict[] }>(
@@ -1005,7 +1005,7 @@ async function runParallelContinuityCritics(
       }
     ).catch((err) => {
       if (options?.signal?.aborted) throw err;
-      console.warn('[Folio Continuity] Physical pass failed:', err);
+      console.warn('[Alle Continuity] Physical pass failed:', err);
       return { conflicts: [] as RawConflict[] };
     })
   ]);
@@ -1025,7 +1025,7 @@ async function runParallelContinuityCritics(
 
   const verified = await filterConflictsWithDecisionVerifier(config, book, deduped, options);
   console.info(
-    `[Folio Continuity] raw=${rawCombined.length} (timeline=${timelineRes.conflicts?.length ?? 0}, physical=${physicalRes.conflicts?.length ?? 0}), grounded=${deduped.length}, verified=${verified.length}`
+    `[Alle Continuity] raw=${rawCombined.length} (timeline=${timelineRes.conflicts?.length ?? 0}, physical=${physicalRes.conflicts?.length ?? 0}), grounded=${deduped.length}, verified=${verified.length}`
   );
   return { conflicts: verified, contextStats: contCtx.contextStats };
 }

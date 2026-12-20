@@ -5,9 +5,9 @@ import chefImg from '../assets/characters/chef.png';
 import type { FolioCharacterId } from '../data/characterCast';
 
 const CHARACTER_IMAGES: Record<FolioCharacterId, { src: string; alt: string }> = {
-  beret: { src: beretImg, alt: 'Folio Beret Guide' },
-  chef: { src: chefImg, alt: 'Folio French Chef Guide' },
-  cheerleader: { src: cheerleaderImg, alt: 'Folio Cheerleader Guide' },
+  beret: { src: beretImg, alt: 'Alle Beret Guide' },
+  chef: { src: chefImg, alt: 'Alle French Chef Guide' },
+  cheerleader: { src: cheerleaderImg, alt: 'Alle Cheerleader Guide' },
 };
 
 /**

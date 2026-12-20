@@ -1,10 +1,10 @@
 {
-  "name": "folio",
-  "productName": "Folio",
+  "name": "alle",
+  "productName": "Alle",
   "private": true,
   "version": "1.0.0",
   "description": "Literary Writing & Editorial Continuity Studio",
-  "author": "Folio Studio",
+  "author": "Alle Studio",
   "type": "module",
   "main": "electron/main.cjs",
   "scripts": {
@@ -17,8 +17,8 @@
     "desktop:mac": "npm run build && electron-builder --mac"
   },
   "build": {
-    "appId": "com.folio.writingstudio",
-    "productName": "Folio",
+    "appId": "com.alle.writingstudio",
+    "productName": "Alle",
     "directories": {
       "output": "release",
       "buildResources": "build"

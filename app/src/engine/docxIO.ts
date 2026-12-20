@@ -300,7 +300,7 @@ export async function exportAnnotatedDocx(
 
         comments.push({
           id: commentId,
-          author: 'Folio Editor',
+          author: 'Alle Editor',
           date: new Date(),
           children: [new Paragraph({ text: commentBody })]
         });

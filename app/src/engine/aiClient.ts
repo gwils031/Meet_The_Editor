@@ -373,7 +373,7 @@ async function callGeminiWithFallback(
 
       const nextModel = candidateModels[i + 1];
       if (nextModel) {
-        console.warn(`[Folio AI] ${model} failed (${msg}), falling back to ${nextModel}`);
+        console.warn(`[Alle AI] ${model} failed (${msg}), falling back to ${nextModel}`);
         options?.onProgress?.({
           stage: 'fallback',
           model: nextModel,
@@ -606,7 +606,7 @@ export async function verifyContinuityWithDecision2(
       const pExplicitPlotBeat = q2?.type === 'noul' ? q2.noul : 0;
 
       console.info(
-        `[Folio Decision-2] "${c.earlierPhrase}" vs "${c.currentPhrase}" -> pMismatch=${pMismatch.toFixed(2)}, pExplicitPlotBeat=${pExplicitPlotBeat.toFixed(2)}`
+        `[Alle Decision-2] "${c.earlierPhrase}" vs "${c.currentPhrase}" -> pMismatch=${pMismatch.toFixed(2)}, pExplicitPlotBeat=${pExplicitPlotBeat.toFixed(2)}`
       );
 
       if (pMismatch < 0.25 || pExplicitPlotBeat >= 0.85) {
@@ -619,7 +619,7 @@ export async function verifyContinuityWithDecision2(
 
     return verdict;
   } catch (err) {
-    console.warn('[Folio AI] gemini-decision-2 verification skipped:', err);
+    console.warn('[Alle AI] gemini-decision-2 verification skipped:', err);
     return verdict;
   } finally {
     endAIActivity();

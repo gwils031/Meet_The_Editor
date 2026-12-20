@@ -155,7 +155,7 @@ export function SettingsView({
               Editorial Context & World Rules (Optional)
             </span>
             <p className="text-[11px] text-[var(--ink-muted)] mb-2">
-              Tell Folio’s AI about intentional quirks, genre conventions, or factual constraints so Continuity and Polish respect your intent.
+              Tell Alle’s AI about intentional quirks, genre conventions, or factual constraints so Continuity and Polish respect your intent.
             </p>
             <textarea
               rows={2}

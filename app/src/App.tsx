@@ -976,7 +976,7 @@ export default function App() {
   const handleExportBackup = () => {
     const payload = JSON.stringify({ version: 1, exportedAt: new Date().toISOString(), books }, null, 2);
     const blob = new Blob([payload], { type: 'application/json;charset=utf-8' });
-    saveAs(blob, `Folio_Library_Backup_${new Date().toISOString().slice(0, 10)}.json`);
+    saveAs(blob, `Alle_Library_Backup_${new Date().toISOString().slice(0, 10)}.json`);
     showToast('Downloaded library backup (.json)');
   };
 
@@ -1335,7 +1335,7 @@ export default function App() {
         selector: '[data-tour="bookshelf-ai-setup"]',
         revealSelector: '[data-tour-feature="ai-setup-modal"]',
         message:
-          'Hey, welcome to Folio! First up, click AI Setup to connect your AI key (or pick free copy-paste chat).',
+          'Hey, welcome to Alle! First up, click AI Setup to connect your AI key (or pick free copy-paste chat).',
         exploreMessage:
           'Pick Google Gemini (free key), another provider, or Free Web Chat—paste your key, hit Test & Save, or click Next to skip for now.',
         mood: 'wave',
@@ -1417,7 +1417,7 @@ export default function App() {
         character: 'cheerleader',
         selector: '[data-tour="write-read-aloud"]',
         message:
-          'AND OMG!! Click Read Aloud whenever you want Folio to read your chapter out loud—hearing your story is SO fun!!',
+          'AND OMG!! Click Read Aloud whenever you want Alle to read your chapter out loud—hearing your story is SO fun!!',
         mood: 'point',
         placement: 'bottom',
         interceptClick: true,

@@ -4,7 +4,7 @@ const path = require('node:path');
 const isDev = !app.isPackaged && Boolean(process.env.VITE_DEV_SERVER_URL);
 let mainWindow = null;
 
-// Prevent duplicate Folio instances and focus existing window if launched again
+// Prevent duplicate Alle instances and focus existing window if launched again
 const gotLock = app.requestSingleInstanceLock();
 if (!gotLock) {
   app.quit();
@@ -24,7 +24,7 @@ function createWindow() {
     height: 860,
     minWidth: 940,
     minHeight: 620,
-    title: 'Folio',
+    title: 'Alle',
     backgroundColor: '#FBF9F5',
     autoHideMenuBar: true,
     show: false,

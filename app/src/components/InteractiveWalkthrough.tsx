@@ -426,7 +426,7 @@ export const InteractiveWalkthrough: React.FC<InteractiveWalkthroughProps> = ({
       className="fixed inset-0 z-[90] pointer-events-none"
       role="dialog"
       aria-modal="true"
-      aria-label="Folio Guided Tour"
+      aria-label="Alle Guided Tour"
     >
       <style>{`
         @keyframes fbm-spotlight-pulse {

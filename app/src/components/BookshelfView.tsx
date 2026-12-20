@@ -156,7 +156,7 @@ export function BookshelfView({
       {/* Quiet Top Bar */}
       <header className="h-14 border-b border-[var(--border-hairline)] px-6 md:px-12 flex items-center justify-between">
         <div className="flex items-baseline gap-3">
-          <span className="font-serif-book text-xl font-medium tracking-tight">Folio</span>
+          <span className="font-serif-book text-xl font-medium tracking-tight">Alle</span>
           <span className="text-xs text-[var(--ink-muted)]">Library</span>
         </div>
 

@@ -191,7 +191,7 @@ export function WebChatBridgeModal({
               disabled={!pastedReply.trim()}
               className="px-4 py-2 rounded-md text-xs font-medium bg-[var(--amber-accent)] text-white hover:opacity-95 disabled:opacity-45 cursor-pointer"
             >
-              Apply Results to Folio
+              Apply Results to Alle
             </button>
           </div>
         </div>

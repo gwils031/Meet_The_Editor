@@ -12,8 +12,8 @@ const TOUR_KEY = 'folio.tourDone.v1';
 export const DEFAULT_AI_CONFIG: AIConfig = {
   provider: 'gemini',
   apiKey: '',
-  fastModel: 'gemini-4-hydrogen',
-  reasoningModel: 'gemini-4-hydrogen',
+  fastModel: 'gemini-3.5-flash-lite',
+  reasoningModel: 'gemini-helium',
   baseUrl: 'http://localhost:11434/v1'
 };
 

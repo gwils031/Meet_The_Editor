@@ -1184,13 +1184,17 @@ export async function auditChapterPolishAI(
   const systemInstruction = isNonfiction
     ? `You are a sharp, voice-preserving nonfiction line editor polishing a single chapter.
 Every paragraph is tagged with a coordinate like [C${chapter.number}.P0].
-Identify ONLY the 3 to 6 highest-impact prose improvements (wordy/bureaucratic phrasing, buried lead, unclear transition, jargon without clarity, or weak verb).
+Identify ONLY the 3 to 7 highest-impact prose improvements:
+- Accidental narrative tense slips against the manuscript's established tense (${book.settings.tense}) outside direct quotes.
+- Wordy/bureaucratic phrasing, buried lead, unclear transition, jargon without clarity, or weak verb.
 Respect the author's tone and expertise.${watchList}
 For each note, cite the exact paragraphId (e.g. "C${chapter.number}.P4") and a short 2-8 word verbatim matchText from that paragraph.
 IMPORTANT: Only include "alternatives" if each option is an EXACT grammatical drop-in replacement for matchText (otherwise omit "alternatives").`
     : `You are a thoughtful, voice-preserving literary line editor polishing a single chapter of fiction.
 Every paragraph is tagged with a coordinate like [C${chapter.number}.P0].
-Identify ONLY the 3 to 6 highest-impact improvements in this chapter (awkward phrasing, telling instead of showing, unclear staging, flat dialogue beat, or a genuinely weak verb).
+Identify ONLY the 3 to 7 highest-impact improvements in this chapter:
+- Accidental narrative tense slips against the manuscript's established tense (${book.settings.tense}) outside dialogue, or accidental POV slips / head-hopping against ${book.settings.pov}.
+- Awkward phrasing, telling instead of showing, unclear staging, flat dialogue beat, or a genuinely weak verb.
 Respect the author's deliberate rhythm and voice—do NOT nitpick stylistic fragments or normal past-perfect verbs.${watchList}
 For each note, cite the exact paragraphId (e.g. "C${chapter.number}.P4") and a short 2-8 word verbatim matchText from that paragraph.
 IMPORTANT: Only include "alternatives" if each option is an EXACT grammatical drop-in replacement for matchText (otherwise omit "alternatives").`;

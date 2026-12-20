@@ -99,6 +99,7 @@ export interface MechanicsAlert {
   title: string;
   description: string;
   matchText: string;
+  paragraphIndex?: number;
   replacement?: string;
   fixLabel: string;
   status: 'open' | 'fixed' | 'dismissed';

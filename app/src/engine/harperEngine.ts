@@ -62,6 +62,23 @@ export async function lintChapterWithHarper(
       await linter.importWords(Array.from(customWords));
     }
 
+    // Compute exact character offset ranges for each paragraph so every alert maps to its exact paragraph
+    const paraBounds: { start: number; end: number; index: number }[] = [];
+    let cursor = 0;
+    chapter.paragraphs.forEach((p, idx) => {
+      const start = cursor;
+      const end = start + p.length;
+      paraBounds.push({ start, end, index: idx });
+      cursor = end + 2; // '\n\n' join separator
+    });
+
+    const findParaIndex = (offset: number): number | undefined => {
+      for (const b of paraBounds) {
+        if (offset >= b.start && offset <= b.end) return b.index;
+      }
+      return undefined;
+    };
+
     const text = chapter.paragraphs.join('\n\n');
     if (!text.trim()) return [];
 
@@ -75,6 +92,8 @@ export async function lintChapterWithHarper(
       const message = lint.message();
       const suggestions = lint.suggestions();
       const firstSuggestion = suggestions[0]?.get_replacement_text();
+      const spanStart = lint.span().start;
+      const paragraphIndex = findParaIndex(spanStart);
 
       lint.free();
 
@@ -82,7 +101,7 @@ export async function lintChapterWithHarper(
       // Skip overly rigid capitalization/sentence-fragment nags on literary dialogue
       if (kind.toLowerCase().includes('capitalization') && problem.length <= 2) continue;
 
-      const id = `harper-${chapter.id}-${kind}-${problem}`;
+      const id = `harper-${chapter.id}-${paragraphIndex ?? 'x'}-${kind}-${problem}`;
       if (dismissedSet.has(id) || seen.has(id)) continue;
       seen.add(id);
 
@@ -93,6 +112,7 @@ export async function lintChapterWithHarper(
         title: firstSuggestion ? `'${problem}' → '${firstSuggestion}'` : `${kind}: '${problem}'`,
         description: message,
         matchText: problem,
+        paragraphIndex,
         replacement: firstSuggestion,
         fixLabel: firstSuggestion ? `Change to “${firstSuggestion}”` : 'Review',
         status: 'open'

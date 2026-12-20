@@ -82,7 +82,7 @@ export const PROVIDER_PRESETS: Record<
   gemini: {
     label: 'Google Gemini (Free Key)',
     fastModel: 'gemini-3.5-flash-lite',
-    reasoningModel: 'gemini-4-hydrogen',
+    reasoningModel: 'gemini-helium',
     keyPlaceholder: 'AIza…',
     helpUrl: 'https://aistudio.google.com/apikey',
     helpLabel: 'Get a free Gemini key (no card)',
@@ -154,12 +154,14 @@ function formatFriendlyError(providerLabel: string, err: unknown): Error {
 }
 
 // Quota-aware free-tier pools (matching Google AI Studio free-tier limits):
-// - gemini-3.5-flash-lite & gemini-3.1-flash-lite: 15 RPM / 500 RPD each (1,000 RPD free!)
-// - gemini-4-hydrogen, 3.8-flash, 3.6-flash: 5 RPM / 20 RPD each (used sparingly as high-depth fallback)
+// - gemini-helium & gemini-4-hydrogen: 5 RPM / 20 RPD flagship reasoning (ideal for on-demand Editorial Letters)
+// - gemini-3.5-flash-lite & gemini-3.1-flash-lite: 15 RPM / 500 RPD each (1,000 RPD free workhorses)
+// - gemini-3.8-flash, 3.6-flash, 3-flash: 5 RPM / 20 RPD secondary fallbacks
 const GEMINI_FREE_FALLBACK_REASONING = [
+  'gemini-helium',
+  'gemini-4-hydrogen',
   'gemini-3.5-flash-lite',
   'gemini-3.1-flash-lite',
-  'gemini-4-hydrogen',
   'gemini-3.8-flash',
   'gemini-3.6-flash'
 ];
@@ -167,10 +169,11 @@ const GEMINI_FREE_FALLBACK_REASONING = [
 const GEMINI_FREE_FALLBACK_FAST = [
   'gemini-3.5-flash-lite',
   'gemini-3.1-flash-lite',
+  'gemini-helium',
+  'gemini-4-hydrogen',
   'gemini-3.8-flash',
   'gemini-3.6-flash',
-  'gemini-3-flash',
-  'gemini-4-hydrogen'
+  'gemini-3-flash'
 ];
 
 // In-memory cooldown tracker so we never hammer a model that just returned 429 or 503

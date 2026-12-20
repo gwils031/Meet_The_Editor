@@ -1,24 +1,30 @@
-import { BookText, FileDown, FileUp, MessageSquareText, X } from 'lucide-react';
+import { Archive, BookText, FileDown, FileText, FileUp, MessageSquareText, X } from 'lucide-react';
 import { useRef, useState } from 'react';
 import { SUPPORTED_IMPORT_ACCEPT } from '../engine/manuscriptImport';
 
 interface ExportModalProps {
   bookTitle: string;
   draftLabel: string;
+  hasEditorialReview?: boolean;
   onClose: () => void;
   onExportCleanDocx: () => Promise<void>;
   onExportAnnotatedDocx: () => Promise<void>;
   onExportStyleSheet: () => void;
+  onExportEditorialLetter?: () => void;
+  onExportLibraryBackup?: () => void;
   onImportDocxFile: (file: File) => Promise<void>;
 }
 
 export function ExportModal({
   bookTitle,
   draftLabel,
+  hasEditorialReview,
   onClose,
   onExportCleanDocx,
   onExportAnnotatedDocx,
   onExportStyleSheet,
+  onExportEditorialLetter,
+  onExportLibraryBackup,
   onImportDocxFile
 }: ExportModalProps) {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
@@ -91,10 +97,27 @@ export function ExportModal({
                   : 'Export Annotated Copy (.docx with Word Margin Comments)'}
               </p>
               <p className="text-xs text-[var(--ink-secondary)] mt-0.5">
-                Inserts all open Continuity & Mechanics flags as native Word comments—non-destructive.
+                Inserts all open Continuity, Grammar Check, and Style notes as native Word comments—non-destructive.
               </p>
             </div>
           </button>
+
+          {hasEditorialReview && onExportEditorialLetter ? (
+            <button
+              type="button"
+              disabled={busy !== null}
+              onClick={() => void runAction('letter', onExportEditorialLetter)}
+              className="w-full text-left p-4 rounded-lg border border-[var(--border-hairline)] hover:border-[var(--amber-border)] hover:bg-[var(--amber-tint)]/40 transition-colors flex items-start gap-3.5 cursor-pointer disabled:opacity-50"
+            >
+              <FileText className="w-4 h-4 text-[var(--amber-ink)] mt-0.5 shrink-0" />
+              <div>
+                <p className="text-sm font-medium">Export Editorial Letter (.md)</p>
+                <p className="text-xs text-[var(--ink-secondary)] mt-0.5">
+                  Full developmental review, chapter-by-chapter arc notes, and revision priorities.
+                </p>
+              </div>
+            </button>
+          ) : null}
 
           <button
             type="button"
@@ -110,6 +133,23 @@ export function ExportModal({
               </p>
             </div>
           </button>
+
+          {onExportLibraryBackup ? (
+            <button
+              type="button"
+              disabled={busy !== null}
+              onClick={() => void runAction('backup', onExportLibraryBackup)}
+              className="w-full text-left p-3.5 rounded-lg border border-[var(--border-hairline)] hover:border-[var(--border-strong)] hover:bg-[var(--hover)] transition-colors flex items-start gap-3.5 cursor-pointer disabled:opacity-50"
+            >
+              <Archive className="w-4 h-4 text-[var(--ink-secondary)] mt-0.5 shrink-0" />
+              <div>
+                <p className="text-sm font-medium">Backup Entire Library (.json)</p>
+                <p className="text-xs text-[var(--ink-secondary)] mt-0.5">
+                  Save all manuscripts, Story Bibles, snapshots, and reviews to a single backup file.
+                </p>
+              </div>
+            </button>
+          ) : null}
 
           <div className="pt-3 border-t border-[var(--border-hairline)]">
             <input

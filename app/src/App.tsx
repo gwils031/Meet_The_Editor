@@ -38,10 +38,15 @@ import {
   registerAICancelHandler,
   type AIProgressEvent
 } from './engine/aiClient';
-import { applyChapterSummariesToBook, isChapterCacheValid } from './engine/chapterCache';
+import {
+  applyChapterSummariesToBook,
+  hashChapterContent,
+  isChapterCacheValid
+} from './engine/chapterCache';
 import {
   exportAnnotatedDocx,
   exportCleanDocx,
+  exportEditorialLetterMarkdown,
   exportStoryBibleMarkdown
 } from './engine/docxIO';
 import { runEditorialReviewAI } from './engine/editorialReview';
@@ -101,8 +106,10 @@ export default function App() {
       const nextFast =
         loaded.fastModel === 'gemini-4-hydrogen' ? 'gemini-3.5-flash-lite' : loaded.fastModel;
       const nextReasoning =
-        loaded.reasoningModel === 'gemini-4-neon' || loaded.reasoningModel === 'gemini-4-carbon'
-          ? 'gemini-4-hydrogen'
+        loaded.reasoningModel === 'gemini-4-neon' ||
+        loaded.reasoningModel === 'gemini-4-carbon' ||
+        loaded.reasoningModel === 'gemini-4-hydrogen'
+          ? 'gemini-helium'
           : loaded.reasoningModel;
       if (nextFast !== loaded.fastModel || nextReasoning !== loaded.reasoningModel) {
         const upgraded = { ...loaded, fastModel: nextFast, reasoningModel: nextReasoning };
@@ -122,7 +129,10 @@ export default function App() {
     tone: 'busy' | 'success' | 'error';
     message: string;
   } | null>(null);
-  const [harperAlerts, setHarperAlerts] = useState<MechanicsAlert[]>([]);
+  const [harperByChapter, setHarperByChapter] = useState<Map<string, MechanicsAlert[]>>(
+    () => new Map()
+  );
+  const harperCacheRef = useRef<Map<string, { key: string; alerts: MechanicsAlert[] }>>(new Map());
   const [isImporting, setIsImporting] = useState(false);
   const [webChatKind, setWebChatKind] = useState<AuditKind | null>(null);
   const [showAISetupModal, setShowAISetupModal] = useState(false);
@@ -247,43 +257,94 @@ export default function App() {
     return map;
   }, [deferredBook, dismissedSet]);
 
-  const activeMechanicsAlerts = useMemo(() => {
-    if (!activeChapter) return [];
-    const local = liveMechanicsByChapter.get(activeChapter.id) ?? [];
-    const merged = [...local];
-    const seen = new Set(local.map((m) => m.matchText.toLowerCase()));
-    for (const h of harperAlerts) {
-      if (h.chapterId !== activeChapter.id) continue;
-      if (dismissedSet.has(h.id) || seen.has(h.matchText.toLowerCase())) continue;
-      seen.add(h.matchText.toLowerCase());
-      merged.push(h);
+  const mergedMechanicsByChapter = useMemo(() => {
+    const map = new Map<string, MechanicsAlert[]>();
+    if (!deferredBook) return map;
+    for (const ch of deferredBook.chapters) {
+      const local = liveMechanicsByChapter.get(ch.id) ?? [];
+      const harper = harperByChapter.get(ch.id) ?? [];
+      const merged = [...local];
+      const seen = new Set(
+        local.map((m) => `${m.paragraphIndex ?? 'x'}:${m.matchText.toLowerCase()}`)
+      );
+      for (const h of harper) {
+        const key = `${h.paragraphIndex ?? 'x'}:${h.matchText.toLowerCase()}`;
+        if (dismissedSet.has(h.id) || seen.has(key)) continue;
+        seen.add(key);
+        merged.push(h);
+      }
+      map.set(ch.id, merged);
     }
-    return merged;
-  }, [activeChapter, liveMechanicsByChapter, harperAlerts, dismissedSet]);
+    return map;
+  }, [deferredBook, liveMechanicsByChapter, harperByChapter, dismissedSet]);
 
-  const activePolishNotes = useMemo(() => {
-    if (!activeChapter || !activeBook) return [];
-    const local = livePolishByChapter.get(activeChapter.id) ?? [];
-    const savedForChapter = activeBook.polishNotes.filter(
-      (n) => n.chapterId === activeChapter.id && n.status === 'open' && !dismissedSet.has(n.id)
-    );
-    return [...savedForChapter, ...local];
-  }, [activeChapter, activeBook, livePolishByChapter, dismissedSet]);
+  const mergedPolishByChapter = useMemo(() => {
+    const map = new Map<string, PolishNote[]>();
+    if (!deferredBook) return map;
+    for (const ch of deferredBook.chapters) {
+      const local = livePolishByChapter.get(ch.id) ?? [];
+      const saved = deferredBook.polishNotes.filter(
+        (n) => n.chapterId === ch.id && n.status === 'open' && !dismissedSet.has(n.id)
+      );
+      map.set(ch.id, [...saved, ...local]);
+    }
+    return map;
+  }, [deferredBook, livePolishByChapter, dismissedSet]);
 
-  // Run Harper WASM (real offline Rust grammar & spelling checker) asynchronously on the active chapter
+  const activeMechanicsAlerts = useMemo(
+    () => (activeChapter ? mergedMechanicsByChapter.get(activeChapter.id) ?? [] : []),
+    [activeChapter, mergedMechanicsByChapter]
+  );
+
+  const activePolishNotes = useMemo(
+    () => (activeChapter ? mergedPolishByChapter.get(activeChapter.id) ?? [] : []),
+    [activeChapter, mergedPolishByChapter]
+  );
+
+  // Run Harper WASM (real offline Rust grammar & spelling engine) on the active chapter first,
+  // then lazily across remaining uncached chapters so sidebar badges & Word exports are always accurate.
   useEffect(() => {
     if (screen !== 'workspace' || !deferredBook || !activeChapter) {
-      setHarperAlerts([]);
       return;
     }
     let cancelled = false;
-    void lintChapterWithHarper(deferredBook, activeChapter, dismissedSet).then((results) => {
-      if (!cancelled) setHarperAlerts(results);
-    });
+    const emptyDismissed = new Set<string>();
+    const settingsSig = `${deferredBook.settings.dialect}|${deferredBook.settings.customDictionary.join(',')}|${deferredBook.entities.map((e) => e.name).join(',')}`;
+
+    const orderedChapters = [
+      activeChapter,
+      ...deferredBook.chapters.filter((ch) => ch.id !== activeChapter.id)
+    ];
+
+    void (async () => {
+      for (const ch of orderedChapters) {
+        if (cancelled) return;
+        const cacheKey = `${hashChapterContent(ch)}|${settingsSig}`;
+        const cached = harperCacheRef.current.get(ch.id);
+        if (cached && cached.key === cacheKey) {
+          setHarperByChapter((prev) => {
+            if (prev.get(ch.id) === cached.alerts) return prev;
+            const next = new Map(prev);
+            next.set(ch.id, cached.alerts);
+            return next;
+          });
+          continue;
+        }
+        const results = await lintChapterWithHarper(deferredBook, ch, emptyDismissed);
+        if (cancelled) return;
+        harperCacheRef.current.set(ch.id, { key: cacheKey, alerts: results });
+        setHarperByChapter((prev) => {
+          const next = new Map(prev);
+          next.set(ch.id, results);
+          return next;
+        });
+      }
+    })();
+
     return () => {
       cancelled = true;
     };
-  }, [screen, deferredBook, activeChapter, dismissedSet]);
+  }, [screen, deferredBook, activeChapter]);
 
   const unlistedNames = useMemo(
     () => (deferredBook && activeChapter ? detectUnlistedProperNouns(deferredBook, activeChapter) : []),
@@ -709,14 +770,23 @@ export default function App() {
     if (alert.replacement !== undefined) {
       updateActiveBook((book) => ({
         ...book,
-        chapters: book.chapters.map((ch) =>
-          ch.id === alert.chapterId
-            ? {
-                ...ch,
-                paragraphs: ch.paragraphs.map((p) => p.replace(alert.matchText, alert.replacement!))
-              }
-            : ch
-        )
+        chapters: book.chapters.map((ch) => {
+          if (ch.id !== alert.chapterId) return ch;
+          let replaced = false;
+          const nextParagraphs = ch.paragraphs.map((p, idx) => {
+            if (alert.paragraphIndex !== undefined) {
+              return idx === alert.paragraphIndex
+                ? p.replace(alert.matchText, alert.replacement!)
+                : p;
+            }
+            if (!replaced && p.includes(alert.matchText)) {
+              replaced = true;
+              return p.replace(alert.matchText, alert.replacement!);
+            }
+            return p;
+          });
+          return { ...ch, paragraphs: nextParagraphs };
+        })
       }));
     }
     showToast(alert.fixLabel);
@@ -1685,8 +1755,8 @@ export default function App() {
     }
     if (mode === 'grammar') {
       return (
-        (liveMechanicsByChapter.get(chId) ?? []).length +
-        (livePolishByChapter.get(chId) ?? []).length
+        (mergedMechanicsByChapter.get(chId) ?? []).length +
+        (mergedPolishByChapter.get(chId) ?? []).length
       );
     }
     return 0;
@@ -2267,19 +2337,31 @@ export default function App() {
         <ExportModal
           bookTitle={activeBook.title}
           draftLabel={activeBook.draftLabel}
+          hasEditorialReview={Boolean(activeBook.editorialReview)}
           onClose={() => setShowExportModal(false)}
           onExportCleanDocx={async () => {
             await exportCleanDocx(activeBook);
             showToast(`Downloaded "${activeBook.title}.docx"`);
           }}
           onExportAnnotatedDocx={async () => {
-            const count = await exportAnnotatedDocx(activeBook, liveMechanicsByChapter);
+            const count = await exportAnnotatedDocx(
+              activeBook,
+              mergedMechanicsByChapter,
+              mergedPolishByChapter
+            );
             showToast(`Downloaded annotated .docx with ${count} Word margin comments`);
+          }}
+          onExportEditorialLetter={() => {
+            if (activeBook.editorialReview) {
+              exportEditorialLetterMarkdown(activeBook, activeBook.editorialReview);
+              showToast(`Downloaded Editorial Letter (.md)`);
+            }
           }}
           onExportStyleSheet={() => {
             exportStoryBibleMarkdown(activeBook);
             showToast(`Downloaded Story Bible Style Sheet (.md)`);
           }}
+          onExportLibraryBackup={handleExportBackup}
           onImportDocxFile={handleImportDocx}
         />
       ) : null}

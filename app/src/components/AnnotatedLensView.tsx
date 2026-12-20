@@ -204,6 +204,7 @@ export function AnnotatedLensView({
     } else if (lens === 'grammar') {
       if (showMechanics) {
         for (const m of openMechanics) {
+          if (m.paragraphIndex !== undefined && m.paragraphIndex !== pIndex) continue;
           candidates.push({
             id: m.id,
             phrase: m.matchText,

@@ -11,7 +11,14 @@ import {
 } from 'docx';
 import { saveAs } from 'file-saver';
 import mammoth from 'mammoth';
-import type { BookProject, Chapter, ContinuityConflict, MechanicsAlert } from '../types';
+import type {
+  BookProject,
+  Chapter,
+  ContinuityConflict,
+  EditorialReviewReport,
+  MechanicsAlert,
+  PolishNote
+} from '../types';
 
 const CHAPTER_HEADING_RE = /^(chapter|ch\.?)\s+(\d+|[ivxlcdm]+)\s*[:.\-—]?\s*(.*)$/i;
 
@@ -226,9 +233,16 @@ export async function exportCleanDocx(book: BookProject): Promise<void> {
 /**
  * Exports a non-destructive .docx with native Word margin comments for open Continuity & Mechanics flags.
  */
+/**
+ * Exports an Annotated Editorial Copy (.docx) with real native Microsoft Word
+ * Margin Comments for every open Continuity conflict, Grammar Check alert,
+ * and Style/Polish note — supporting multiple comments per paragraph while
+ * preserving bold/italic formatting.
+ */
 export async function exportAnnotatedDocx(
   book: BookProject,
-  liveMechanicsByChapter: Map<string, MechanicsAlert[]>
+  liveMechanicsByChapter: Map<string, MechanicsAlert[]>,
+  livePolishByChapter?: Map<string, PolishNote[]>
 ): Promise<number> {
   const comments: {
     id: number;
@@ -263,70 +277,118 @@ export async function exportAnnotatedDocx(
     const chapterMechanics: MechanicsAlert[] = (liveMechanicsByChapter.get(chapter.id) ?? []).filter(
       (m) => m.status === 'open'
     );
+    const chapterPolish: PolishNote[] = (
+      livePolishByChapter?.get(chapter.id) ??
+      book.polishNotes.filter((p) => p.chapterId === chapter.id)
+    ).filter((p) => p.status === 'open');
 
     const usedIds = new Set<string>();
 
-    for (const para of chapter.paragraphs) {
-      // Check if a continuity conflict or mechanics alert matches this paragraph
-      let matchedText: string | null = null;
-      let commentBody: string | null = null;
+    chapter.paragraphs.forEach((para, pIdx) => {
+      interface PendingCommentSpan {
+        start: number;
+        end: number;
+        body: string;
+      }
+
+      const rawSpans: PendingCommentSpan[] = [];
 
       for (const c of chapterConflicts) {
-        if (!usedIds.has(c.id) && para.includes(c.currentPhrase)) {
+        if (usedIds.has(c.id) || !c.currentPhrase) continue;
+        const pos = para.indexOf(c.currentPhrase);
+        if (pos !== -1) {
           usedIds.add(c.id);
-          matchedText = c.currentPhrase;
-          commentBody = `[Continuity · ${c.shortLabel}] ${c.summary} (Ch. ${c.earlierChapterNumber}: "${c.earlierPhrase}")`;
-          break;
+          rawSpans.push({
+            start: pos,
+            end: pos + c.currentPhrase.length,
+            body: `[Continuity · ${c.shortLabel}] ${c.summary} (Ch. ${c.earlierChapterNumber}: "${c.earlierPhrase}")`
+          });
         }
       }
 
-      if (!matchedText) {
-        for (const m of chapterMechanics) {
-          if (!usedIds.has(m.id) && para.includes(m.matchText)) {
-            usedIds.add(m.id);
-            matchedText = m.matchText;
-            commentBody = `[Mechanics · ${m.category}] ${m.title} — ${m.description}`;
-            break;
-          }
+      for (const m of chapterMechanics) {
+        if (usedIds.has(m.id) || !m.matchText) continue;
+        if (m.paragraphIndex !== undefined && m.paragraphIndex !== pIdx) continue;
+        const pos = para.indexOf(m.matchText);
+        if (pos !== -1) {
+          usedIds.add(m.id);
+          rawSpans.push({
+            start: pos,
+            end: pos + m.matchText.length,
+            body: `[Grammar · ${m.category}] ${m.title} — ${m.description}`
+          });
         }
       }
 
-      if (matchedText && commentBody) {
+      for (const p of chapterPolish) {
+        if (usedIds.has(p.id) || !p.matchText || p.paragraphIndex !== pIdx) continue;
+        const pos = para.indexOf(p.matchText);
+        if (pos !== -1) {
+          usedIds.add(p.id);
+          const alts = p.alternatives?.length ? ` Suggestions: ${p.alternatives.join(' / ')}` : '';
+          rawSpans.push({
+            start: pos,
+            end: pos + p.matchText.length,
+            body: `[Style · ${p.category}] ${p.title} — ${p.description}${alts}`
+          });
+        }
+      }
+
+      // Sort by start position, then longest first; keep all non-overlapping spans
+      rawSpans.sort((a, b) => a.start - b.start || b.end - a.end);
+      const spans: PendingCommentSpan[] = [];
+      let cursor = 0;
+      for (const sp of rawSpans) {
+        if (sp.start >= cursor) {
+          spans.push(sp);
+          cursor = sp.end;
+        }
+      }
+
+      if (spans.length === 0) {
+        children.push(
+          new Paragraph({
+            spacing: { after: 180, line: 360 },
+            children: parseInlineRuns(para)
+          })
+        );
+        return;
+      }
+
+      const paraChildren: (TextRun | CommentRangeStart | CommentRangeEnd | CommentReference)[] = [];
+      let pos = 0;
+
+      for (const sp of spans) {
+        if (sp.start > pos) {
+          paraChildren.push(...parseInlineRuns(para.slice(pos, sp.start)));
+        }
         const commentId = nextCommentId++;
-        const matchIdx = para.indexOf(matchedText);
-        const before = para.slice(0, matchIdx);
-        const target = para.slice(matchIdx, matchIdx + matchedText.length);
-        const after = para.slice(matchIdx + matchedText.length);
-
         comments.push({
           id: commentId,
           author: 'Alle Editor',
           date: new Date(),
-          children: [new Paragraph({ text: commentBody })]
+          children: [new Paragraph({ text: sp.body })]
         });
-
-        children.push(
-          new Paragraph({
-            spacing: { after: 180, line: 360 },
-            children: [
-              ...(before ? [new TextRun({ text: before, font: 'Georgia', size: 24 })] : []),
-              new CommentRangeStart(commentId),
-              new TextRun({ text: target, font: 'Georgia', size: 24 }),
-              new CommentRangeEnd(commentId),
-              new CommentReference(commentId),
-              ...(after ? [new TextRun({ text: after, font: 'Georgia', size: 24 })] : [])
-            ]
-          })
+        paraChildren.push(
+          new CommentRangeStart(commentId),
+          ...parseInlineRuns(para.slice(sp.start, sp.end)),
+          new CommentRangeEnd(commentId),
+          new CommentReference(commentId)
         );
-      } else {
-        children.push(
-          new Paragraph({
-            spacing: { after: 180, line: 360 },
-            children: [new TextRun({ text: para, font: 'Georgia', size: 24 })]
-          })
-        );
+        pos = sp.end;
       }
-    }
+
+      if (pos < para.length) {
+        paraChildren.push(...parseInlineRuns(para.slice(pos)));
+      }
+
+      children.push(
+        new Paragraph({
+          spacing: { after: 180, line: 360 },
+          children: paraChildren
+        })
+      );
+    });
   });
 
   const doc = new Document({
@@ -338,6 +400,77 @@ export async function exportAnnotatedDocx(
   const safeName = book.title.replace(/[^a-z0-9\s-]/gi, '').trim().replace(/\s+/g, '_');
   saveAs(blob, `${safeName}_Annotated_Audit.docx`);
   return comments.length;
+}
+
+/**
+ * Exports the Developmental Editorial Letter as a clean Markdown document.
+ */
+export function exportEditorialLetterMarkdown(book: BookProject, review: EditorialReviewReport): void {
+  const lines: string[] = [
+    `# Editorial Letter: ${book.title}`,
+    `Generated: ${new Date(review.generatedAt).toLocaleString()}`,
+    '',
+    '## Overall Assessment',
+    review.overview,
+    ''
+  ];
+
+  if (review.strengths.length > 0) {
+    lines.push('## What’s Working', '');
+    for (const s of review.strengths) {
+      const ch = s.chapterNumber ? ` (Ch. ${s.chapterNumber})` : '';
+      lines.push(`### ${s.title}${ch}`, s.detail);
+      if (s.quote) lines.push(`> “${s.quote}”`);
+      lines.push('');
+    }
+  }
+
+  for (const section of review.sections) {
+    lines.push(`## ${section.title}`, '');
+    section.findings.forEach((f, idx) => {
+      const statusTag = f.addressed ? ' [Addressed]' : '';
+      lines.push(`### ${idx + 1}. ${f.title} (${f.severity.toUpperCase()})${statusTag}`);
+      lines.push('', f.detail);
+      if (f.whyItMatters) lines.push('', `**Why it matters:** ${f.whyItMatters}`);
+      const steps = f.howToFix && f.howToFix.length > 0 ? f.howToFix : f.suggestion ? [f.suggestion] : [];
+      if (steps.length > 0) {
+        lines.push('', '**How to fix:**');
+        steps.forEach((step, sIdx) => lines.push(`${sIdx + 1}. ${step}`));
+      }
+      if (f.evidence.length > 0) {
+        lines.push('', '**Evidence:**');
+        for (const ev of f.evidence) {
+          lines.push(`- ${ev.paragraphId || `Ch. ${ev.chapterNumber}`}: “${ev.quote}”`);
+        }
+      }
+      lines.push('');
+    });
+  }
+
+  if (review.chapterNotes && review.chapterNotes.length > 0) {
+    lines.push('## Chapter-by-Chapter Arc', '');
+    for (const cn of review.chapterNotes) {
+      lines.push(`### Chapter ${cn.chapterNumber} — ${cn.roleInArc}`);
+      lines.push(cn.assessment);
+      if (cn.keyFix) lines.push(`**Highest-leverage fix:** ${cn.keyFix}`);
+      lines.push('');
+    }
+  }
+
+  if (review.priorities.length > 0) {
+    lines.push('## Revision Priorities', '');
+    const addressedSet = new Set(review.addressedPriorities ?? []);
+    review.priorities.forEach((p, idx) => {
+      const clean = p.replace(/^\s*\d+[.)]\s+/, '').trim();
+      const check = addressedSet.has(idx) ? 'x' : ' ';
+      lines.push(`${idx + 1}. [${check}] ${clean}`);
+    });
+    lines.push('');
+  }
+
+  const blob = new Blob([lines.join('\n')], { type: 'text/markdown;charset=utf-8' });
+  const safeName = book.title.replace(/[<>:"/\\|?*]+/g, '').trim() || 'Book';
+  saveAs(blob, `${safeName} - Editorial Letter.md`);
 }
 
 /**

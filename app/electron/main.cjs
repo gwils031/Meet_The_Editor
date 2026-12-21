@@ -1,5 +1,65 @@
-const { app, BrowserWindow, Menu, shell } = require('electron');
+const { app, BrowserWindow, ipcMain, Menu, shell } = require('electron');
+const fs = require('node:fs');
 const path = require('node:path');
+
+function sanitizeSegment(raw, fallback) {
+  const clean = String(raw || '')
+    .replace(/[<>:"/\\|?*\x00-\x1F]+/g, ' ')
+    .replace(/\.{2,}/g, '.')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 64);
+  return clean || fallback;
+}
+
+function resolveSnapshotsDir(bookTitle) {
+  const base = path.join(app.getPath('documents'), 'Alle Snapshots');
+  return bookTitle ? path.join(base, sanitizeSegment(bookTitle, 'Untitled Book')) : base;
+}
+
+ipcMain.handle('alle:save-snapshot-file', async (_event, payload) => {
+  try {
+    const dir = resolveSnapshotsDir(payload?.bookTitle);
+    fs.mkdirSync(dir, { recursive: true });
+    const chNum = String(Number(payload?.chapterNumber) || 1).padStart(2, '0');
+    const safeCh = sanitizeSegment(payload?.chapterTitle, `Chapter ${chNum}`).replace(/\s+/g, '_');
+    const now = new Date();
+    const stamp = [
+      now.getFullYear(),
+      String(now.getMonth() + 1).padStart(2, '0'),
+      String(now.getDate()).padStart(2, '0'),
+      '_',
+      String(now.getHours()).padStart(2, '0'),
+      '-',
+      String(now.getMinutes()).padStart(2, '0'),
+      '-',
+      String(now.getSeconds()).padStart(2, '0')
+    ].join('');
+    const fileName = `Ch${chNum}_${safeCh}_${stamp}.md`;
+    const filePath = path.join(dir, fileName);
+    const header = [
+      `# ${payload?.bookTitle || 'Manuscript'} — Chapter ${chNum}: ${payload?.chapterTitle || ''}`,
+      `> Snapshot: ${payload?.snapshotLabel || 'Snapshot'} · ${Number(payload?.wordCount) || 0} words · ${now.toLocaleString()}`,
+      '',
+      String(payload?.content || '')
+    ].join('\n');
+    fs.writeFileSync(filePath, header, 'utf8');
+    return { ok: true, filePath };
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : String(err) };
+  }
+});
+
+ipcMain.handle('alle:open-snapshots-folder', async (_event, bookTitle) => {
+  const dir = resolveSnapshotsDir(bookTitle);
+  fs.mkdirSync(dir, { recursive: true });
+  await shell.openPath(dir);
+  return dir;
+});
+
+ipcMain.handle('alle:get-snapshots-dir', async (_event, bookTitle) => {
+  return resolveSnapshotsDir(bookTitle);
+});
 
 const isDev = !app.isPackaged && Boolean(process.env.VITE_DEV_SERVER_URL);
 let mainWindow = null;

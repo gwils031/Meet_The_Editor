@@ -133,6 +133,7 @@ export default function App() {
     () => new Map()
   );
   const harperCacheRef = useRef<Map<string, { key: string; alerts: MechanicsAlert[] }>>(new Map());
+  const lastSnapshotWordsRef = useRef<Map<string, number>>(new Map());
   const [isImporting, setIsImporting] = useState(false);
   const [webChatKind, setWebChatKind] = useState<AuditKind | null>(null);
   const [showAISetupModal, setShowAISetupModal] = useState(false);
@@ -546,15 +547,88 @@ export default function App() {
     showToast(`Added Chapter ${nextNum}`);
   };
 
+  const persistSnapshotToDisk = (
+    bookTitle: string,
+    chapterNumber: number,
+    chapterTitle: string,
+    snapshotLabel: string,
+    wordCount: number,
+    paragraphs: string[]
+  ) => {
+    if (typeof window === 'undefined' || !window.alleDesktop) return;
+    void window.alleDesktop.saveSnapshotFile({
+      bookTitle,
+      chapterNumber,
+      chapterTitle,
+      snapshotLabel,
+      wordCount,
+      content: paragraphs.join('\n\n')
+    });
+  };
+
+  const handleOpenSnapshotsFolder = () => {
+    if (typeof window === 'undefined' || !window.alleDesktop || !activeBook) return;
+    void window.alleDesktop.openSnapshotsFolder(activeBook.title);
+  };
+
   const handleUpdateParagraphs = (paragraphs: string[]) => {
-    if (!activeChapter) return;
+    if (!activeChapter || !activeBook) return;
     const words = paragraphs.join(' ').trim().split(/\s+/).filter(Boolean).length;
+
+    const autoThreshold = activeBook.settings.autoSnapshotWords ?? 250;
+    if (!lastSnapshotWordsRef.current.has(activeChapter.id)) {
+      const latestSnapWords = activeChapter.snapshots?.[0]?.wordCount ?? activeChapter.wordCount;
+      lastSnapshotWordsRef.current.set(activeChapter.id, latestSnapWords);
+    }
+    const baselineWords = lastSnapshotWordsRef.current.get(activeChapter.id) ?? activeChapter.wordCount;
+    const shouldAutoSnapshot = autoThreshold > 0 && Math.abs(words - baselineWords) >= autoThreshold;
+
+    let autoSnap: Chapter['snapshots'] extends Array<infer T> | undefined ? T | null : never = null;
+    if (shouldAutoSnapshot) {
+      lastSnapshotWordsRef.current.set(activeChapter.id, words);
+      const now = new Date();
+      const timeStr = now.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+      const label = `Auto · ${words.toLocaleString()}w`;
+      autoSnap = {
+        id: `snap-auto-${Date.now()}`,
+        label,
+        createdAt: timeStr,
+        wordCount: words,
+        paragraphs: [...paragraphs],
+        isAuto: true
+      };
+      persistSnapshotToDisk(
+        activeBook.title,
+        activeChapter.number,
+        activeChapter.title,
+        label,
+        words,
+        paragraphs
+      );
+    }
+
     updateActiveBook((book) => ({
       ...book,
-      chapters: book.chapters.map((c) =>
-        c.id === activeChapter.id ? { ...c, paragraphs, wordCount: words } : c
-      )
+      chapters: book.chapters.map((c) => {
+        if (c.id !== activeChapter.id) return c;
+        if (!autoSnap) return { ...c, paragraphs, wordCount: words };
+        const existing = c.snapshots ?? [];
+        const manualSnaps = existing.filter((s) => !s.isAuto);
+        const autoSnaps = [autoSnap, ...existing.filter((s) => s.isAuto)].slice(0, 30);
+        const combined = [...autoSnaps, ...manualSnaps].sort((a, b) =>
+          b.id.localeCompare(a.id)
+        );
+        return { ...c, paragraphs, wordCount: words, snapshots: combined };
+      })
     }));
+
+    if (shouldAutoSnapshot) {
+      showToast(
+        window.alleDesktop
+          ? `Auto-saved snapshot (${words.toLocaleString()} words) to Documents/Alle Snapshots`
+          : `Auto-saved snapshot (${words.toLocaleString()} words)`
+      );
+    }
   };
 
   const handleUpdateSingleParagraph = (paragraphIndex: number, nextText: string) => {
@@ -648,10 +722,20 @@ export default function App() {
   };
 
   const handleSaveSnapshot = () => {
-    if (!activeChapter) return;
+    if (!activeChapter || !activeBook) return;
     const now = new Date();
     const timeStr = now.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
-    const count = (activeChapter.snapshots?.length ?? 0) + 1;
+    const count = (activeChapter.snapshots?.filter((s) => !s.isAuto).length ?? 0) + 1;
+    const label = `Snapshot ${count}`;
+    lastSnapshotWordsRef.current.set(activeChapter.id, activeChapter.wordCount);
+    persistSnapshotToDisk(
+      activeBook.title,
+      activeChapter.number,
+      activeChapter.title,
+      label,
+      activeChapter.wordCount,
+      activeChapter.paragraphs
+    );
     updateActiveBook((book) => ({
       ...book,
       chapters: book.chapters.map((ch) =>
@@ -661,10 +745,11 @@ export default function App() {
               snapshots: [
                 {
                   id: `snap-${Date.now()}`,
-                  label: `Snapshot ${count}`,
+                  label,
                   createdAt: timeStr,
                   wordCount: ch.wordCount,
-                  paragraphs: [...ch.paragraphs]
+                  paragraphs: [...ch.paragraphs],
+                  isAuto: false
                 },
                 ...(ch.snapshots ?? [])
               ]
@@ -672,7 +757,11 @@ export default function App() {
           : ch
       )
     }));
-    showToast(`Saved Snapshot ${count} for Chapter ${activeChapter.number}`);
+    showToast(
+      window.alleDesktop
+        ? `Saved ${label} for Chapter ${activeChapter.number} (backed up to Documents/Alle Snapshots)`
+        : `Saved ${label} for Chapter ${activeChapter.number}`
+    );
   };
 
   const handleRestoreSnapshot = (snapshotId: string) => {
@@ -714,6 +803,53 @@ export default function App() {
       entities: book.entities.filter((e) => e.id !== entityId)
     }));
     showToast('Entry removed from Story Bible');
+  };
+
+  const handleSaveConflictRewrite = (
+    conflictId: string,
+    target: 'current' | 'earlier',
+    nextText: string,
+    markResolved: boolean
+  ) => {
+    const conflict = activeBook?.conflicts.find((c) => c.id === conflictId);
+    if (!conflict) return;
+
+    const targetChapterId = target === 'current' ? conflict.chapterId : conflict.earlierChapterId;
+    const oldExcerpt = target === 'current' ? conflict.currentExcerpt : conflict.earlierExcerpt;
+    const oldPhrase = target === 'current' ? conflict.currentPhrase : conflict.earlierPhrase;
+
+    updateActiveBook((book) => ({
+      ...book,
+      chapters: book.chapters.map((ch) => {
+        if (ch.id !== targetChapterId) return ch;
+        let updated = false;
+        const nextParagraphs = ch.paragraphs.map((p) => {
+          if (!updated && (p === oldExcerpt || (oldPhrase && p.includes(oldPhrase)))) {
+            updated = true;
+            return nextText;
+          }
+          return p;
+        });
+        const words = nextParagraphs.join(' ').trim().split(/\s+/).filter(Boolean).length;
+        return { ...ch, paragraphs: nextParagraphs, wordCount: words };
+      }),
+      conflicts: book.conflicts.map((c) => {
+        if (c.id !== conflictId) return c;
+        return {
+          ...c,
+          currentExcerpt: target === 'current' ? nextText : c.currentExcerpt,
+          earlierExcerpt: target === 'earlier' ? nextText : c.earlierExcerpt,
+          status: markResolved ? 'resolved' : c.status
+        };
+      })
+    }));
+
+    if (markResolved) {
+      setResolvingConflictId(null);
+      showToast(`Saved rewrite & resolved conflict`);
+    } else {
+      showToast(`Saved rewrite to Chapter ${target === 'current' ? conflict.chapterNumber : conflict.earlierChapterNumber}`);
+    }
   };
 
   const handleResolveConflict = (
@@ -1751,7 +1887,9 @@ export default function App() {
 
   const getChapterBadgeCount = (chId: string): number => {
     if (mode === 'review' && reviewSubTab === 'continuity') {
-      return activeBook.conflicts.filter((c) => c.chapterId === chId && c.status === 'open').length;
+      return activeBook.conflicts.filter(
+        (c) => c.chapterId === chId && (c.status === 'open' || c.status === 'flagged')
+      ).length;
     }
     if (mode === 'grammar') {
       return (
@@ -1762,7 +1900,9 @@ export default function App() {
     return 0;
   };
 
-  const totalOpenConflicts = activeBook.conflicts.filter((c) => c.status === 'open').length;
+  const totalOpenConflicts = activeBook.conflicts.filter(
+    (c) => c.status === 'open' || c.status === 'flagged'
+  ).length;
   const showChapterBadges = mode === 'grammar' || (mode === 'review' && reviewSubTab === 'continuity');
 
   const resolvingConflict = activeBook.conflicts.find((c) => c.id === resolvingConflictId) ?? null;
@@ -2181,6 +2321,7 @@ export default function App() {
             entity={resolvingEntity}
             onBack={() => setResolvingConflictId(null)}
             onResolve={handleResolveConflict}
+            onSaveRewrite={handleSaveConflictRewrite}
             onOpenFullProfile={(ent) => {
               setResolvingConflictId(null);
               setSelectedEntityId(ent.id);
@@ -2212,6 +2353,7 @@ export default function App() {
             onUpdateSettings={handleUpdateSettings}
             onOpenAISetup={() => setShowAISetupModal(true)}
             onClearAICache={handleClearAICache}
+            onOpenSnapshotsFolder={handleOpenSnapshotsFolder}
           />
         ) : mode === 'review' ? (
           <div className="flex-1 flex flex-col min-h-0 overflow-hidden">
@@ -2275,10 +2417,15 @@ export default function App() {
           </div>
         ) : mode === 'write' ? (
           <WriteView
+            bookTitle={activeBook.title}
             chapter={activeChapter}
             entities={activeBook.entities}
+            flaggedConflicts={activeBook.conflicts.filter(
+              (c) => c.chapterId === activeChapter.id && c.status === 'flagged'
+            )}
             unlistedNames={unlistedNames}
             dailyWordGoal={activeBook.settings.dailyWordGoal}
+            autoSnapshotWords={activeBook.settings.autoSnapshotWords ?? 250}
             isFocusMode={isFocusMode}
             showSceneCast={showSceneCast}
             showReadAloud={showReadAloud}
@@ -2291,6 +2438,17 @@ export default function App() {
             onSaveSnapshot={handleSaveSnapshot}
             onRestoreSnapshot={handleRestoreSnapshot}
             onDeleteSnapshot={handleDeleteSnapshot}
+            onOpenSnapshotsFolder={handleOpenSnapshotsFolder}
+            onResolveFlaggedConflict={(id) => {
+              updateActiveBook((book) => ({
+                ...book,
+                conflicts: book.conflicts.map((c) =>
+                  c.id === id ? { ...c, status: 'resolved' } : c
+                )
+              }));
+              showToast('Marked flagged rewrite as fixed');
+            }}
+            onOpenFlaggedConflict={(id) => setResolvingConflictId(id)}
             onOpenEntityInBible={(ent) => {
               setSelectedEntityId(ent.id);
               setLeftSection({ type: 'story-bible', category: ent.category });

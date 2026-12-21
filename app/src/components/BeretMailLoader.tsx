@@ -272,10 +272,6 @@ export const BeretMailLoader: React.FC<BeretMailLoaderProps> = ({
   }, [rotatePhrases, deck.length]);
 
   useEffect(() => {
-    const prefersReduced =
-      typeof window !== 'undefined' &&
-      window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
-
     let rafId = 0;
     let lastTs = performance.now();
 
@@ -676,10 +672,8 @@ export const BeretMailLoader: React.FC<BeretMailLoaderProps> = ({
       }
     };
 
-    if (prefersReduced) {
-      applyFrame(0);
-      return;
-    }
+    // Paint initial frame immediately so nothing flashes at (0, 0) on mount
+    applyFrame(0);
 
     const tick = (now: number) => {
       const dt = Math.min(0.05, Math.max(0, (now - lastTs) / 1000));
@@ -1046,6 +1040,7 @@ export const BeretMailLoader: React.FC<BeretMailLoaderProps> = ({
               {/* Exact tall Chef body + pleated hat + mustache */}
               <image
                 href={chefBodyImg}
+                xlinkHref={chefBodyImg}
                 x="-28"
                 y="-124"
                 width="56"
@@ -1063,6 +1058,7 @@ export const BeretMailLoader: React.FC<BeretMailLoaderProps> = ({
                 />
                 <image
                   href={chefCheeseImg}
+                  xlinkHref={chefCheeseImg}
                   x="29"
                   y="-92"
                   width="21"
@@ -1108,6 +1104,7 @@ export const BeretMailLoader: React.FC<BeretMailLoaderProps> = ({
                 />
                 <image
                   href={pomLeftImg}
+                  xlinkHref={pomLeftImg}
                   x="-50"
                   y="-74"
                   width="26"
@@ -1126,6 +1123,7 @@ export const BeretMailLoader: React.FC<BeretMailLoaderProps> = ({
                 />
                 <image
                   href={pomRightImg}
+                  xlinkHref={pomRightImg}
                   x="24"
                   y="-75"
                   width="26"
@@ -1136,6 +1134,7 @@ export const BeretMailLoader: React.FC<BeretMailLoaderProps> = ({
               {/* Exact pastel-pink Cheerleader body + face */}
               <image
                 href={cheerleaderBodyImg}
+                xlinkHref={cheerleaderBodyImg}
                 x="-26"
                 y="-76"
                 width="52"
@@ -1177,6 +1176,7 @@ export const BeretMailLoader: React.FC<BeretMailLoaderProps> = ({
               {/* Exact light-blue Beret body + navy beret + face */}
               <image
                 href={beretBodyImg}
+                xlinkHref={beretBodyImg}
                 x="-29"
                 y="-77"
                 width="58"

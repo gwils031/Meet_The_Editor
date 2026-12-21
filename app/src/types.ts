@@ -13,6 +13,8 @@ export interface ChapterSnapshot {
   createdAt: string;
   wordCount: number;
   paragraphs: string[];
+  isAuto?: boolean;
+  filePath?: string;
 }
 
 export interface ChapterSummaryCache {
@@ -146,6 +148,7 @@ export interface BookSettings {
   tense: 'Past Tense' | 'Present Tense';
   dialect: 'US English' | 'UK English';
   dailyWordGoal: number;
+  autoSnapshotWords?: number;
   customDictionary: string[];
   watchWords: string[];
   worldNotes?: string;
@@ -219,4 +222,25 @@ export interface BookProject {
   plotThreads: PlotThread[];
   editorialReview?: EditorialReviewReport;
   settings: BookSettings;
+}
+
+export interface AlleDesktopAPI {
+  isDesktop: boolean;
+  platform: string;
+  saveSnapshotFile: (payload: {
+    bookTitle: string;
+    chapterNumber: number;
+    chapterTitle: string;
+    snapshotLabel: string;
+    wordCount: number;
+    content: string;
+  }) => Promise<{ ok: boolean; filePath?: string; error?: string }>;
+  openSnapshotsFolder: (bookTitle?: string) => Promise<string>;
+  getSnapshotsDir: (bookTitle?: string) => Promise<string>;
+}
+
+declare global {
+  interface Window {
+    alleDesktop?: AlleDesktopAPI;
+  }
 }

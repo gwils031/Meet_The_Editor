@@ -130,7 +130,9 @@ export function AnnotatedLensView({
     };
   }, [popover]);
 
-  const openConflicts = conflicts.filter((c) => c.chapterId === chapter.id && c.status === 'open');
+  const openConflicts = conflicts.filter(
+    (c) => c.chapterId === chapter.id && (c.status === 'open' || c.status === 'flagged')
+  );
   const openMechanics = mechanicsAlerts.filter(
     (m) => m.chapterId === chapter.id && m.status === 'open'
   );
@@ -704,7 +706,11 @@ export function AnnotatedLensView({
                         }`}
                       />
                       <span>{c.shortLabel}</span>
-                      {c.severity === 'note' ? (
+                      {c.status === 'flagged' ? (
+                        <span className="px-1.5 py-0.5 rounded bg-[var(--terra-tint)] text-[var(--terra-ink)] text-[10px] font-medium">
+                          Flagged
+                        </span>
+                      ) : c.severity === 'note' ? (
                         <span className="text-[10px] font-normal text-[var(--ink-muted)]">
                           · Verify if intentional
                         </span>

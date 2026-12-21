@@ -1,4 +1,4 @@
-import { Plus, X } from 'lucide-react';
+import { FolderOpen, Plus, X } from 'lucide-react';
 import { useState } from 'react';
 import { isAIConfigured, PROVIDER_PRESETS } from '../engine/aiClient';
 import type { AIConfig, BookSettings } from '../types';
@@ -14,6 +14,7 @@ interface SettingsViewProps {
   onUpdateSettings: (next: BookSettings) => void;
   onOpenAISetup: () => void;
   onClearAICache: () => void;
+  onOpenSnapshotsFolder?: () => void;
 }
 
 export function SettingsView({
@@ -26,7 +27,8 @@ export function SettingsView({
   onToggleTheme,
   onUpdateSettings,
   onOpenAISetup,
-  onClearAICache
+  onClearAICache,
+  onOpenSnapshotsFolder
 }: SettingsViewProps) {
   const [newWord, setNewWord] = useState('');
   const [newWatchWord, setNewWatchWord] = useState('');
@@ -165,6 +167,43 @@ export function SettingsView({
               className="w-full px-3 py-2 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)] text-xs text-[var(--ink-primary)] resize-none"
             />
           </label>
+
+          <div className="pt-4 border-t border-[var(--border-hairline)] flex flex-wrap items-center justify-between gap-4">
+            <div>
+              <p className="text-sm font-medium">Automatic Snapshots &amp; Local Backup Folder</p>
+              <p className="text-xs text-[var(--ink-secondary)]">
+                Automatically saves a chapter snapshot after you write this many words—and writes a copy to Documents/Alle Snapshots on desktop.
+              </p>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <select
+                value={settings.autoSnapshotWords ?? 250}
+                onChange={(e) =>
+                  onUpdateSettings({
+                    ...settings,
+                    autoSnapshotWords: Number(e.target.value)
+                  })
+                }
+                className="px-3 py-2 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)] text-xs text-[var(--ink-primary)]"
+              >
+                <option value={100}>Every 100 words</option>
+                <option value={250}>Every 250 words (Recommended)</option>
+                <option value={500}>Every 500 words</option>
+                <option value={1000}>Every 1,000 words</option>
+                <option value={0}>Manual only</option>
+              </select>
+              {typeof window !== 'undefined' && window.alleDesktop && onOpenSnapshotsFolder ? (
+                <button
+                  type="button"
+                  onClick={onOpenSnapshotsFolder}
+                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg text-xs font-medium border border-[var(--border-strong)] bg-[var(--bg-canvas)] text-[var(--ink-primary)] hover:bg-[var(--hover)] cursor-pointer"
+                >
+                  <FolderOpen className="w-3.5 h-3.5" />
+                  <span>Open Folder</span>
+                </button>
+              ) : null}
+            </div>
+          </div>
 
           <div className="pt-4 border-t border-[var(--border-hairline)] flex flex-wrap items-center justify-between gap-4">
             <div>

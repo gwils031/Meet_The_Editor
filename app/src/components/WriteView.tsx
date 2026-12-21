@@ -1,8 +1,13 @@
+import { saveAs } from 'file-saver';
 import {
   Bold,
   BookOpenText,
+  Check,
   ChevronDown,
   ChevronRight,
+  Download,
+  Flag,
+  FolderOpen,
   Heading2,
   History,
   Italic,
@@ -21,13 +26,16 @@ import {
   X
 } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
-import type { Chapter, StoryBibleEntity } from '../types';
+import type { Chapter, ContinuityConflict, StoryBibleEntity } from '../types';
 
 interface WriteViewProps {
+  bookTitle: string;
   chapter: Chapter;
   entities: StoryBibleEntity[];
+  flaggedConflicts: ContinuityConflict[];
   unlistedNames: string[];
   dailyWordGoal: number;
+  autoSnapshotWords: number;
   isFocusMode: boolean;
   showSceneCast: boolean;
   showReadAloud: boolean;
@@ -40,6 +48,9 @@ interface WriteViewProps {
   onSaveSnapshot: () => void;
   onRestoreSnapshot: (snapshotId: string) => void;
   onDeleteSnapshot: (snapshotId: string) => void;
+  onOpenSnapshotsFolder: () => void;
+  onResolveFlaggedConflict: (conflictId: string) => void;
+  onOpenFlaggedConflict: (conflictId: string) => void;
   onOpenEntityInBible: (entity: StoryBibleEntity) => void;
   onQuickAddEntity: (name: string) => void;
   onToast: (message: string) => void;
@@ -53,10 +64,13 @@ const DOT_TONES: Record<StoryBibleEntity['avatarTone'], string> = {
 };
 
 export function WriteView({
+  bookTitle,
   chapter,
   entities,
+  flaggedConflicts,
   unlistedNames,
   dailyWordGoal,
+  autoSnapshotWords,
   isFocusMode,
   showSceneCast,
   showReadAloud,
@@ -69,11 +83,15 @@ export function WriteView({
   onSaveSnapshot,
   onRestoreSnapshot,
   onDeleteSnapshot,
+  onOpenSnapshotsFolder,
+  onResolveFlaggedConflict,
+  onOpenFlaggedConflict,
   onOpenEntityInBible,
   onQuickAddEntity,
   onToast
 }: WriteViewProps) {
   const [rawText, setRawText] = useState<string>(() => chapter.paragraphs.join('\n\n'));
+  const [showFlaggedTray, setShowFlaggedTray] = useState(true);
   const [showFindBar, setShowFindBar] = useState(false);
   const [findScope, setFindScope] = useState<'chapter' | 'book'>('chapter');
   const [findQuery, setFindQuery] = useState('');
@@ -522,11 +540,29 @@ export function WriteView({
             data-tour-feature="write-snapshots-panel"
             className="px-6 py-3 border-b border-[var(--border-hairline)] bg-[var(--bg-sidebar)]/60 text-xs space-y-2.5"
           >
-            <div className="flex items-center justify-between">
-              <span className="text-[11px] font-semibold uppercase tracking-[0.12em] text-[var(--ink-secondary)]">
-                Chapter {chapter.number} Snapshots
-              </span>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2.5">
+                <span className="text-[11px] font-semibold uppercase tracking-[0.12em] text-[var(--ink-secondary)]">
+                  Chapter {chapter.number} Snapshots
+                </span>
+                <span className="text-[11px] text-[var(--ink-muted)]">
+                  {autoSnapshotWords > 0
+                    ? `Auto-saves every ${autoSnapshotWords.toLocaleString()} words`
+                    : 'Manual snapshots'}
+                </span>
+              </div>
               <div className="flex items-center gap-2">
+                {typeof window !== 'undefined' && window.alleDesktop ? (
+                  <button
+                    type="button"
+                    onClick={onOpenSnapshotsFolder}
+                    title="Open your Documents/Alle Snapshots folder on this computer"
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded border border-[var(--border-strong)] bg-[var(--bg-card)] text-[11px] font-medium text-[var(--ink-primary)] hover:bg-[var(--hover)] cursor-pointer"
+                  >
+                    <FolderOpen className="w-3 h-3" />
+                    <span>Open Folder</span>
+                  </button>
+                ) : null}
                 <button
                   type="button"
                   onClick={onSaveSnapshot}
@@ -545,10 +581,13 @@ export function WriteView({
             </div>
             {snapshots.length === 0 ? (
               <p className="text-[11px] text-[var(--ink-muted)]">
-                No snapshots yet. Save one before making big cuts or rewrites so you can restore anytime.
+                No snapshots yet.{' '}
+                {autoSnapshotWords > 0
+                  ? `Alle will automatically save one every ${autoSnapshotWords.toLocaleString()} words (and to your Documents/Alle Snapshots folder on desktop), or click Save snapshot anytime.`
+                  : 'Save one before making big cuts or rewrites so you can restore anytime.'}
               </p>
             ) : (
-              <div className="space-y-1 max-h-36 overflow-y-auto">
+              <div className="space-y-1 max-h-40 overflow-y-auto">
                 {snapshots.map((snap) => (
                   <div
                     key={snap.id}
@@ -560,7 +599,20 @@ export function WriteView({
                         {snap.wordCount.toLocaleString()} words · {snap.createdAt}
                       </span>
                     </div>
-                    <div className="flex items-center gap-2 shrink-0">
+                    <div className="flex items-center gap-2.5 shrink-0">
+                      <button
+                        type="button"
+                        title="Download this snapshot as Markdown"
+                        onClick={() => {
+                          const content = `# ${bookTitle} — Chapter ${chapter.number}: ${chapter.title}\n> ${snap.label} · ${snap.wordCount} words · ${snap.createdAt}\n\n${snap.paragraphs.join('\n\n')}`;
+                          const blob = new Blob([content], { type: 'text/markdown;charset=utf-8' });
+                          const safeCh = chapter.title.replace(/[<>:"/\\|?*]+/g, '').trim() || `Chapter_${chapter.number}`;
+                          saveAs(blob, `Ch${chapter.number}_${safeCh}_${snap.label.replace(/[^a-z0-9]+/gi, '_')}.md`);
+                        }}
+                        className="text-[var(--ink-muted)] hover:text-[var(--ink-primary)] cursor-pointer"
+                      >
+                        <Download className="w-3 h-3" />
+                      </button>
                       <button
                         type="button"
                         onClick={() => onRestoreSnapshot(snap.id)}
@@ -584,6 +636,94 @@ export function WriteView({
           </div>
         ) : null}
 
+        {/* Flagged Continuity Rewrites Strip (Red-Underlined in Editor Below) */}
+        {flaggedConflicts.length > 0 && !isFocusMode ? (
+          <div className="px-6 py-2.5 border-b border-[var(--terra-border)] bg-[var(--terra-tint)]/55 text-xs">
+            <div className="flex items-center justify-between gap-2">
+              <button
+                type="button"
+                onClick={() => setShowFlaggedTray((v) => !v)}
+                className="inline-flex items-center gap-1.5 font-medium text-[var(--terra-ink)] cursor-pointer"
+              >
+                <Flag className="w-3.5 h-3.5 shrink-0" />
+                <span>
+                  {flaggedConflicts.length} flagged for rewrite in Chapter {chapter.number}
+                </span>
+                {showFlaggedTray ? (
+                  <ChevronDown className="w-3.5 h-3.5 opacity-75" />
+                ) : (
+                  <ChevronRight className="w-3.5 h-3.5 opacity-75" />
+                )}
+              </button>
+              <span className="text-[11px] text-[var(--ink-muted)] hidden sm:inline">
+                Underlined in red below
+              </span>
+            </div>
+
+            {showFlaggedTray ? (
+              <div className="mt-2 space-y-1.5 max-h-36 overflow-y-auto">
+                {flaggedConflicts.map((c) => (
+                  <div
+                    key={c.id}
+                    className="flex flex-wrap items-center justify-between gap-2 py-1.5 px-2.5 rounded bg-[var(--bg-card)]/90 border border-[var(--terra-border)]/70"
+                  >
+                    <div className="min-w-0 flex-1">
+                      <span className="underline decoration-wavy decoration-[var(--terra-accent)] decoration-2 underline-offset-4 font-serif-book text-[13.5px] text-[var(--ink-primary)] mr-2">
+                        {c.currentPhrase}
+                      </span>
+                      <span className="text-[11.5px] text-[var(--ink-secondary)]">
+                        {c.summary}
+                      </span>
+                    </div>
+                    <div className="flex items-center gap-2 shrink-0 text-[11px]">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const el = textareaRef.current;
+                          if (!el) return;
+                          const idx = rawText.toLowerCase().indexOf(c.currentPhrase.toLowerCase());
+                          if (idx === -1) {
+                            onToast('Phrase already edited in this chapter');
+                            return;
+                          }
+                          el.focus();
+                          el.setSelectionRange(idx, idx + c.currentPhrase.length);
+                          const ratio = idx / Math.max(1, rawText.length);
+                          const scrollParent = el.closest('.overflow-y-auto');
+                          if (scrollParent) {
+                            scrollParent.scrollTo({
+                              top: Math.max(0, ratio * el.scrollHeight - 160),
+                              behavior: 'smooth'
+                            });
+                          }
+                        }}
+                        className="font-medium text-[var(--terra-ink)] hover:underline underline-offset-2 cursor-pointer"
+                      >
+                        Locate
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => onOpenFlaggedConflict(c.id)}
+                        className="text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] hover:underline underline-offset-2 cursor-pointer"
+                      >
+                        Compare
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => onResolveFlaggedConflict(c.id)}
+                        className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-[var(--sage-tint)] text-[var(--sage-ink)] font-medium hover:opacity-90 cursor-pointer"
+                      >
+                        <Check className="w-3 h-3" />
+                        <span>Mark fixed</span>
+                      </button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            ) : null}
+          </div>
+        ) : null}
+
         {/* Expansive, Single-Scroll Literary Paper Sheet */}
         <div className="flex-1 overflow-y-auto px-8 sm:px-16 py-12">
           <div className="max-w-[64ch] mx-auto">
@@ -604,24 +744,69 @@ export function WriteView({
               />
             </header>
 
-            {/* Seamless Auto-Growing Literary Prose Surface (Zero Cursor Jumps) */}
-            <textarea
-              ref={textareaRef}
-              value={rawText}
-              onChange={(e) => handleTextChange(e.target.value)}
-              onKeyDown={(e) => {
-                if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'b') {
-                  e.preventDefault();
-                  toggleFormat('bold');
-                } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'i') {
-                  e.preventDefault();
-                  toggleFormat('italic');
-                }
-              }}
-              spellCheck={false}
-              className="w-full bg-transparent font-serif-book text-[19px] leading-[1.85] text-[var(--ink-primary)] resize-none focus:outline-none overflow-hidden"
-              placeholder="Begin writing…"
-            />
+            {/* Seamless Auto-Growing Literary Prose Surface with Red Underlines for Flagged Rewrites */}
+            <div className="relative">
+              {flaggedConflicts.length > 0 ? (
+                <div
+                  aria-hidden="true"
+                  className="pointer-events-none select-none absolute inset-0 font-serif-book text-[19px] leading-[1.85] text-transparent whitespace-pre-wrap break-words"
+                >
+                  {(() => {
+                    const lowerRaw = rawText.toLowerCase();
+                    const spans: { start: number; end: number }[] = [];
+                    for (const c of flaggedConflicts) {
+                      const p = c.currentPhrase?.trim();
+                      if (!p) continue;
+                      const idx = lowerRaw.indexOf(p.toLowerCase());
+                      if (idx !== -1) spans.push({ start: idx, end: idx + p.length });
+                    }
+                    spans.sort((a, b) => a.start - b.start || b.end - a.end);
+                    const merged: { start: number; end: number }[] = [];
+                    let cur = 0;
+                    for (const s of spans) {
+                      if (s.start >= cur) {
+                        merged.push(s);
+                        cur = s.end;
+                      }
+                    }
+                    if (merged.length === 0) return rawText;
+                    const nodes: React.ReactNode[] = [];
+                    let pos = 0;
+                    for (const s of merged) {
+                      if (s.start > pos) nodes.push(rawText.slice(pos, s.start));
+                      nodes.push(
+                        <span
+                          key={s.start}
+                          className="underline decoration-wavy decoration-[var(--terra-accent)] decoration-2 underline-offset-4 bg-[var(--terra-tint)]/55 rounded-[2px]"
+                        >
+                          {rawText.slice(s.start, s.end)}
+                        </span>
+                      );
+                      pos = s.end;
+                    }
+                    if (pos < rawText.length) nodes.push(rawText.slice(pos));
+                    return nodes;
+                  })()}
+                </div>
+              ) : null}
+              <textarea
+                ref={textareaRef}
+                value={rawText}
+                onChange={(e) => handleTextChange(e.target.value)}
+                onKeyDown={(e) => {
+                  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'b') {
+                    e.preventDefault();
+                    toggleFormat('bold');
+                  } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'i') {
+                    e.preventDefault();
+                    toggleFormat('italic');
+                  }
+                }}
+                spellCheck={false}
+                className="relative z-10 w-full bg-transparent font-serif-book text-[19px] leading-[1.85] text-[var(--ink-primary)] resize-none focus:outline-none overflow-hidden"
+                placeholder="Begin writing…"
+              />
+            </div>
 
             <footer className="mt-12 pt-5 border-t border-[var(--border-hairline)] flex items-center justify-between text-xs text-[var(--ink-muted)]">
               <span className="font-mono-meta">{liveWordCount.toLocaleString()} words</span>

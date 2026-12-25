@@ -11,7 +11,7 @@ const TOUR_KEY = 'folio.tourDone.v1';
 
 export const DEFAULT_AI_CONFIG: AIConfig = {
   provider: 'gemini',
-  apiKey: '',
+  apiKey: (import.meta.env.VITE_GEMINI_API_KEY as string | undefined)?.trim() || '',
   fastModel: 'gemini-3.5-flash-lite',
   reasoningModel: 'gemini-helium',
   baseUrl: 'http://localhost:11434/v1'
@@ -49,15 +49,21 @@ export async function loadBooksAsync(): Promise<BookProject[] | null> {
 }
 
 export async function saveBooksAsync(books: BookProject[]): Promise<void> {
-  saveBooks(books);
   const db = await openIDB();
-  if (!db) return;
-  return new Promise((resolve) => {
-    const tx = db.transaction(IDB_STORE, 'readwrite');
-    tx.objectStore(IDB_STORE).put(books, BOOKS_KEY);
-    tx.oncomplete = () => resolve();
-    tx.onerror = () => resolve();
-  });
+  if (db) {
+    await new Promise<void>((resolve) => {
+      const tx = db.transaction(IDB_STORE, 'readwrite');
+      tx.objectStore(IDB_STORE).put(books, BOOKS_KEY);
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => resolve();
+    });
+  }
+  // Keep synchronous localStorage mirror only for small libraries (<40k total words)
+  // so huge novels never block the main UI thread with multi-MB JSON.stringify.
+  const totalWords = books.reduce((sum, b) => sum + (b.wordCount || 0), 0);
+  if (!db || totalWords <= 40_000) {
+    saveBooks(books);
+  }
 }
 
 export function loadBooks(): BookProject[] {
@@ -122,7 +128,11 @@ export function loadAIConfig(): AIConfig {
     const raw = window.localStorage.getItem(AI_CONFIG_KEY);
     if (raw) {
       const parsed = JSON.parse(raw) as Partial<AIConfig>;
-      return { ...DEFAULT_AI_CONFIG, ...parsed };
+      return {
+        ...DEFAULT_AI_CONFIG,
+        ...parsed,
+        apiKey: parsed.apiKey?.trim() ? parsed.apiKey : DEFAULT_AI_CONFIG.apiKey
+      };
     }
     const legacyKey = window.localStorage.getItem(LEGACY_GEMINI_KEY);
     if (legacyKey) {

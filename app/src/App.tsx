@@ -50,6 +50,7 @@ import {
   exportStoryBibleMarkdown
 } from './engine/docxIO';
 import { runEditorialReviewAI } from './engine/editorialReview';
+import { exportEpub } from './engine/epubIO';
 import { importManuscriptFile } from './engine/manuscriptImport';
 import {
   auditChapterPolishAI,
@@ -171,9 +172,12 @@ export default function App() {
     };
   }, []);
 
-  // Persist books (IndexedDB + localStorage), theme, and dismissed flags locally
+  // Debounced persistence (IndexedDB primary) so typing, imports, and scans never block the UI thread
   useEffect(() => {
-    void saveBooksAsync(books);
+    const timer = window.setTimeout(() => {
+      void saveBooksAsync(books);
+    }, 600);
+    return () => window.clearTimeout(timer);
   }, [books]);
 
   // Writer keyboard shortcuts: Ctrl+1..3 to switch modes, Ctrl+\ for Focus Mode
@@ -318,28 +322,52 @@ export default function App() {
     ];
 
     void (async () => {
-      for (const ch of orderedChapters) {
+      const pendingBatch = new Map<string, MechanicsAlert[]>();
+      const flushBatch = () => {
+        if (pendingBatch.size === 0) return;
+        const snapshot = new Map(pendingBatch);
+        pendingBatch.clear();
+        setHarperByChapter((prev) => {
+          let changed = false;
+          const next = new Map(prev);
+          for (const [id, alerts] of snapshot.entries()) {
+            if (prev.get(id) !== alerts) {
+              next.set(id, alerts);
+              changed = true;
+            }
+          }
+          return changed ? next : prev;
+        });
+      };
+
+      const yieldToUI = (ms: number) =>
+        new Promise<void>((resolve) => window.setTimeout(resolve, ms));
+
+      for (let i = 0; i < orderedChapters.length; i++) {
+        const ch = orderedChapters[i];
         if (cancelled) return;
         const cacheKey = `${hashChapterContent(ch)}|${settingsSig}`;
         const cached = harperCacheRef.current.get(ch.id);
         if (cached && cached.key === cacheKey) {
-          setHarperByChapter((prev) => {
-            if (prev.get(ch.id) === cached.alerts) return prev;
-            const next = new Map(prev);
-            next.set(ch.id, cached.alerts);
-            return next;
-          });
+          pendingBatch.set(ch.id, cached.alerts);
+          if (i === 0) flushBatch();
           continue;
+        }
+        // Yield briefly between background chapters so UI interactions stay smooth
+        if (i > 0) {
+          await yieldToUI(60);
+          if (cancelled) return;
         }
         const results = await lintChapterWithHarper(deferredBook, ch, emptyDismissed);
         if (cancelled) return;
         harperCacheRef.current.set(ch.id, { key: cacheKey, alerts: results });
-        setHarperByChapter((prev) => {
-          const next = new Map(prev);
-          next.set(ch.id, results);
-          return next;
-        });
+        pendingBatch.set(ch.id, results);
+        // Flush active chapter immediately; batch background chapters in groups of 4
+        if (i === 0 || pendingBatch.size >= 4) {
+          flushBatch();
+        }
       }
+      if (!cancelled) flushBatch();
     })();
 
     return () => {
@@ -2508,6 +2536,10 @@ export default function App() {
               mergedPolishByChapter
             );
             showToast(`Downloaded annotated .docx with ${count} Word margin comments`);
+          }}
+          onExportEpub={async () => {
+            await exportEpub(activeBook);
+            showToast(`Downloaded "${activeBook.title}.epub"`);
           }}
           onExportEditorialLetter={() => {
             if (activeBook.editorialReview) {

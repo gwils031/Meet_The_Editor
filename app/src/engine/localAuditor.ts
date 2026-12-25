@@ -148,11 +148,13 @@ function paraRange(start: number, count: number): string {
 
 export interface BookAuditIndex {
   globalNounCounts: Map<string, number>;
+  /** Precomputed O(1) lookup from rare proper noun -> established spelling variant */
+  properNounVariants: Map<string, { candidate: string; count: number }>;
   bookLower: string;
 }
 
 /**
- * Precomputes book-wide proper noun frequencies and lowercase corpus ONCE per book (O(N) instead of O(N^2)).
+ * Precomputes book-wide proper noun frequencies, spelling-variant map, and lowercase corpus ONCE per book.
  */
 export function buildBookAuditIndex(book: BookProject): BookAuditIndex {
   const globalNounCounts = new Map<string, number>();
@@ -177,8 +179,27 @@ export function buildBookAuditIndex(book: BookProject): BookAuditIndex {
     }
   }
 
+  // Precompute variant pairs once across unique nouns (instead of re-scanning per word occurrence)
+  const properNounVariants = new Map<string, { candidate: string; count: number }>();
+  const entries = Array.from(globalNounCounts.entries()).filter(([w]) => w.length >= 5);
+  const frequent = entries.filter(([, count]) => count >= 4);
+  for (const [word, myCount] of entries) {
+    const lowerWord = word.toLowerCase();
+    for (const [candidate, candCount] of frequent) {
+      if (
+        candCount >= myCount + 3 &&
+        Math.abs(word.length - candidate.length) <= 1 &&
+        levenshtein1(lowerWord, candidate.toLowerCase())
+      ) {
+        properNounVariants.set(word, { candidate, count: candCount });
+        break;
+      }
+    }
+  }
+
   return {
     globalNounCounts,
+    properNounVariants,
     bookLower: allParts.join(' ').toLowerCase()
   };
 }
@@ -208,35 +229,27 @@ export function auditChapterMechanics(
     alerts.push(alert);
   };
 
-  // 1. Use precomputed book-wide mid-sentence proper noun frequency map (O(1) per chapter)
-  const { globalNounCounts, bookLower } = precomputedIndex ?? buildBookAuditIndex(book);
+  // 1. Use precomputed O(1) proper-noun variant map
+  const { properNounVariants, bookLower } = precomputedIndex ?? buildBookAuditIndex(book);
 
   chapter.paragraphs.forEach((para, pIdx) => {
     for (const match of para.matchAll(MID_SENTENCE_PROPER_RE)) {
       const word = match[1];
       if ((match.index ?? 0) <= 2 || COMMON_ENGLISH_CAPITALIZED.has(word)) continue;
-      const myCount = globalNounCounts.get(word) ?? 1;
-      for (const [candidate, candCount] of globalNounCounts.entries()) {
-        if (
-          candCount >= myCount + 3 &&
-          word.length >= 5 &&
-          candidate.length >= 5 &&
-          levenshtein1(word.toLowerCase(), candidate.toLowerCase())
-        ) {
-          pushAlert({
-            id: `mech-var-${chapter.id}-${word}`,
-            chapterId: chapter.id,
-            category: 'Spelling Variant',
-            title: `'${word}' vs '${candidate}' (${candCount}x)`,
-            description: `Ch. ${chapter.number} uses '${word}', while '${candidate}' is established across the manuscript.`,
-            matchText: word,
-            paragraphIndex: pIdx,
-            replacement: candidate,
-            fixLabel: `Standardize to ${candidate}`,
-            status: 'open'
-          });
-          break;
-        }
+      const variant = properNounVariants.get(word);
+      if (variant) {
+        pushAlert({
+          id: `mech-var-${chapter.id}-${word}`,
+          chapterId: chapter.id,
+          category: 'Spelling Variant',
+          title: `'${word}' vs '${variant.candidate}' (${variant.count}x)`,
+          description: `Ch. ${chapter.number} uses '${word}', while '${variant.candidate}' is established across the manuscript.`,
+          matchText: word,
+          paragraphIndex: pIdx,
+          replacement: variant.candidate,
+          fixLabel: `Standardize to ${variant.candidate}`,
+          status: 'open'
+        });
       }
     }
   });

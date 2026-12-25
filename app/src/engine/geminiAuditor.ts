@@ -14,8 +14,10 @@ import {
   type RunAIOptions
 } from './aiClient';
 import {
+  applyChapterSummariesToBook,
   buildSmartManuscriptContext,
   formatIndexedChapterBody,
+  isChapterCacheValid,
   resolveParagraphById,
   type IncomingChapterSummary,
   type SmartContextResult
@@ -882,9 +884,9 @@ export function buildWebChatPrompt(kind: AuditKind, book: BookProject): WebChatP
 
 /**
  * Builds full [Cx.Py]-indexed manuscript text for the dedicated Continuity Critic
- * when the book fits comfortably in context (<= 35,000 words), so the Critic can
- * inspect exact prose details (like "metal box" vs "wooden box") and exact [Cx.Py] IDs.
- * Falls back to Smart Cache hybrid context for massive novels (> 35,000 words).
+ * when the book fits comfortably in a small token budget (<= 15,000 words).
+ * Above 15,000 words, uses Smart Cache hybrid context (compact chapter summaries +
+ * verbatim canon quotes + zero-token suspect indexes) to cut token usage by ~80-90%.
  */
 function buildContinuityManuscriptContext(book: BookProject): {
   serialized: string;
@@ -893,7 +895,7 @@ function buildContinuityManuscriptContext(book: BookProject): {
 } {
   const smartCtx = buildSmartManuscriptContext(book);
   const totalWords = book.chapters.reduce((sum, ch) => sum + ch.wordCount, 0);
-  if (totalWords <= 35_000) {
+  if (totalWords <= 15_000) {
     const sections = book.chapters.map(
       (ch) =>
         `=== CHAPTER ${ch.number}: ${ch.title} (${ch.dayLabel} | ${ch.location}) ===\n${formatIndexedChapterBody(ch)}`
@@ -968,8 +970,9 @@ async function runParallelContinuityCritics(
 
   const physicalPrompt = `${header}\n\nMODIFIED-OBJECT & PROP INDEX (Auto-Extracted):\n${modifiedObjectIndex}\n\nRECURRING PROP & HANDLING LEDGER (Auto-Extracted):\n${recurringPropIndex}\n\nReference Bible Fact Ledger:\n${bibleSummary || '(None yet)'}\n\nManuscript (with [Cx.Py] Paragraph IDs):\n${contCtx.serialized}`;
 
-  // Run 2 focused specialist critics in parallel on the 500-RPD / 15-RPM tier (`fast` + `medium` thinking)
-  // so parallel checks never trip 5-RPM / 20-RPD free-tier caps:
+  const continuityThinking: 'medium' | 'high' = contCtx.usedFullText ? 'high' : 'medium';
+
+  // Run 2 focused specialist critics in parallel on the 500-RPD / 15-RPM tier
   // Pass A: Chronology, dates, ages, and numbers (with deterministic Chronology Index)
   // Pass B: Props, physical details, spatial continuity, and inventory/staging (with deterministic Modified-Object Index)
   const [timelineRes, physicalRes] = await Promise.all([
@@ -980,7 +983,7 @@ async function runParallelContinuityCritics(
       timelinePrompt,
       {
         jsonSchema: CONTINUITY_SCHEMA,
-        thinkingLevel: 'high',
+        thinkingLevel: continuityThinking,
         onProgress: (ev) =>
           options?.onProgress?.({
             ...ev,
@@ -1000,7 +1003,7 @@ async function runParallelContinuityCritics(
       physicalPrompt,
       {
         jsonSchema: CONTINUITY_SCHEMA,
-        thinkingLevel: 'high',
+        thinkingLevel: continuityThinking,
         signal: options?.signal
       }
     ).catch((err) => {
@@ -1030,11 +1033,78 @@ async function runParallelContinuityCritics(
   return { conflicts: verified, contextStats: contCtx.contextStats };
 }
 
+const CHUNK_WORD_THRESHOLD = 18_000;
+const MAX_WORDS_PER_CHUNK = 14_000;
+
+function groupChaptersIntoChunks(chapters: Chapter[], maxWords = MAX_WORDS_PER_CHUNK): Chapter[][] {
+  const chunks: Chapter[][] = [];
+  let current: Chapter[] = [];
+  let currentWords = 0;
+
+  for (const ch of chapters) {
+    const w = Math.max(1, ch.wordCount);
+    if (current.length > 0 && currentWords + w > maxWords) {
+      chunks.push(current);
+      current = [ch];
+      currentWords = w;
+    } else {
+      current.push(ch);
+      currentWords += w;
+    }
+  }
+  if (current.length > 0) chunks.push(current);
+  return chunks;
+}
+
+function mergeChunkEntities(
+  existing: StoryBibleEntity[],
+  incoming: StoryBibleEntity[]
+): StoryBibleEntity[] {
+  const byName = new Map(existing.map((e) => [e.name.toLowerCase().trim(), e]));
+  for (const inc of incoming) {
+    const key = inc.name.toLowerCase().trim();
+    const prev = byName.get(key);
+    if (!prev) {
+      byName.set(key, inc);
+      continue;
+    }
+    const traitMap = new Map(prev.traits.map((t) => [t.label.toLowerCase().trim(), t]));
+    for (const t of inc.traits) {
+      const tk = t.label.toLowerCase().trim();
+      if (!traitMap.has(tk)) traitMap.set(tk, t);
+    }
+    const mentionKeys = new Set(prev.mentions.map((m) => `${m.chapterNumber}:${m.quote}`));
+    const mergedMentions = [...prev.mentions];
+    for (const m of inc.mentions) {
+      const mk = `${m.chapterNumber}:${m.quote}`;
+      if (!mentionKeys.has(mk)) {
+        mentionKeys.add(mk);
+        mergedMentions.push(m);
+      }
+    }
+    byName.set(key, {
+      ...prev,
+      aliases: Array.from(new Set([...prev.aliases, ...inc.aliases])),
+      summary: prev.summary || inc.summary,
+      carryoverState: inc.carryoverState || prev.carryoverState,
+      knowledgeNotes: inc.knowledgeNotes || prev.knowledgeNotes,
+      chaptersPresent: Array.from(
+        new Set([...prev.chaptersPresent, ...inc.chaptersPresent])
+      ).sort((a, b) => a - b),
+      traits: Array.from(traitMap.values()),
+      mentions: mergedMentions.slice(0, 12)
+    });
+  }
+  return Array.from(byName.values());
+}
+
 /**
- * Industry-standard 2-Stage Manuscript Scan (+ Parallel Specialist Critics + Decision-2 Verification):
- * - Stage 1 (Fast, gemini-3.5-flash-lite, 500 RPD): Extracts Reference Bible + Plot/Theme Threads + Chapter Summaries & Metadata.
- * - Stage 2 (Parallel Specialist Critics, gemini-4-hydrogen / 3.8-flash): Runs Timeline/Chronology Critic + Props/Spatial/Inventory
- *   Critic concurrently against real [Cx.Py]-indexed prose, then ranks & verifies with `gemini-decision-2`.
+ * Industry-standard 2-Stage Manuscript Scan (+ Chunked Map-Reduce for Large Books + Cached Stage 2):
+ * - Stage 1 (Fast, gemini-3.5-flash-lite): Extracts Reference Bible + Plot/Theme Threads + Chapter Summaries.
+ *   For large manuscripts (>18k uncached words), automatically chunks into ~14k-word windows with a rolling
+ *   entity registry so output JSON never truncates and every chapter is read in full at most once.
+ * - Stage 2 (Parallel Specialist Critics): Applies Stage 1's fresh chapter summaries BEFORE running so
+ *   large books use compact summaries + verbatim canon quotes + zero-token suspect indexes (~80-90% fewer tokens).
  */
 export async function runFullManuscriptScan(
   config: AIConfig,
@@ -1042,42 +1112,115 @@ export async function runFullManuscriptScan(
   options?: Pick<RunAIOptions, 'onProgress' | 'signal'>
 ): Promise<FullManuscriptScanResult> {
   const header = buildBookContextHeader(book);
-
-  // Stage 1: Reference Bible + Plot/Theme Threads + Smart Chapter Summaries (uses Smart Cache)
   const ctx = buildSmartManuscriptContext(book);
   const recurringPropIndex = buildRecurringPropIndex(book);
-  const stage1Sys = `${STORY_BIBLE_AND_PLOT_SYSTEM_BASE}${buildSummaryCacheInstruction(ctx.fullTextChapters)}`;
 
-  const stage1Parsed = await runAndParseJson<{
-    entities?: RawEntity[];
-    plotThreads?: RawPlotThread[];
-    chapterSummaries?: IncomingChapterSummary[];
-  }>(
-    config,
-    'fast',
-    stage1Sys,
-    `${header}\n\nRECURRING PROP INDEX (Auto-Extracted):\n${recurringPropIndex}\n\n${ctx.serialized}`,
-    {
-      jsonSchema: STORY_BIBLE_AND_PLOT_SCHEMA,
-      thinkingLevel: 'medium',
-      onProgress: (ev) =>
-        options?.onProgress?.({
-          ...ev,
-          note: ev.note ?? `Stage 1/2 (Reference Bible & Threads) · ${ev.model}`
-        }),
-      signal: options?.signal
+  const uncachedChapters = book.chapters.filter((ch) => !isChapterCacheValid(ch));
+  const uncachedWords = uncachedChapters.reduce((sum, ch) => sum + ch.wordCount, 0);
+
+  let entities: StoryBibleEntity[] = [];
+  let plotThreads: PlotThread[] = [];
+  let chapterSummaries: IncomingChapterSummary[] = [];
+
+  if (uncachedWords > CHUNK_WORD_THRESHOLD && uncachedChapters.length > 1) {
+    // Chunked rolling Map-Reduce for large manuscripts
+    const chunks = groupChaptersIntoChunks(uncachedChapters, MAX_WORDS_PER_CHUNK);
+    const seenThreadTitles = new Set<string>();
+
+    for (let idx = 0; idx < chunks.length; idx++) {
+      if (options?.signal?.aborted) throw new Error('Scan cancelled.');
+      // Yield briefly to keep UI responsive between chunks
+      if (idx > 0) await new Promise<void>((r) => setTimeout(r, 0));
+
+      const chunk = chunks[idx];
+      const chRange =
+        chunk.length === 1
+          ? `Ch. ${chunk[0].number}`
+          : `Ch. ${chunk[0].number}–${chunk[chunk.length - 1].number}`;
+      const chunkNumbers = chunk.map((c) => c.number);
+      const chunkBody = chunk
+        .map(
+          (ch) =>
+            `=== CHAPTER ${ch.number}: ${ch.title} (${ch.dayLabel} | ${ch.location}) ===\n${formatIndexedChapterBody(ch)}`
+        )
+        .join('\n\n');
+
+      const rollingEntities = [...book.entities, ...entities]
+        .slice(0, 40)
+        .map((e) => `- ${e.name} (${e.category}): ${e.role || e.summary.slice(0, 80)}`)
+        .join('\n');
+
+      const chunkSys = `${STORY_BIBLE_AND_PLOT_SYSTEM_BASE}${buildSummaryCacheInstruction(chunkNumbers)}`;
+      const chunkPrompt = `${header}\n\nALREADY KNOWN ENTITIES (Reuse these exact names if they reappear):\n${rollingEntities || '(None yet)'}\n\nMANUSCRIPT CHUNK ${idx + 1}/${chunks.length} (${chRange}):\n${chunkBody}`;
+
+      const parsed = await runAndParseJson<{
+        entities?: RawEntity[];
+        plotThreads?: RawPlotThread[];
+        chapterSummaries?: IncomingChapterSummary[];
+      }>(config, 'fast', chunkSys, chunkPrompt, {
+        jsonSchema: STORY_BIBLE_AND_PLOT_SCHEMA,
+        thinkingLevel: 'low',
+        onProgress: (ev) =>
+          options?.onProgress?.({
+            ...ev,
+            note:
+              ev.note ??
+              `Stage 1/2 (Chunk ${idx + 1}/${chunks.length} · ${chRange}) · ${ev.model}`
+          }),
+        signal: options?.signal
+      });
+
+      entities = mergeChunkEntities(entities, mapRawEntities(parsed.entities, book));
+      for (const th of mapRawPlotThreads(parsed.plotThreads)) {
+        const key = th.title.toLowerCase().trim();
+        if (!seenThreadTitles.has(key)) {
+          seenThreadTitles.add(key);
+          plotThreads.push(th);
+        }
+      }
+      if (parsed.chapterSummaries?.length) {
+        chapterSummaries.push(...parsed.chapterSummaries);
+      }
     }
-  );
+  } else {
+    // Single-pass Stage 1 for small/medium or mostly-cached manuscripts
+    const stage1Sys = `${STORY_BIBLE_AND_PLOT_SYSTEM_BASE}${buildSummaryCacheInstruction(ctx.fullTextChapters)}`;
+    const stage1Parsed = await runAndParseJson<{
+      entities?: RawEntity[];
+      plotThreads?: RawPlotThread[];
+      chapterSummaries?: IncomingChapterSummary[];
+    }>(
+      config,
+      'fast',
+      stage1Sys,
+      `${header}\n\nRECURRING PROP INDEX (Auto-Extracted):\n${recurringPropIndex}\n\n${ctx.serialized}`,
+      {
+        jsonSchema: STORY_BIBLE_AND_PLOT_SCHEMA,
+        thinkingLevel: 'medium',
+        onProgress: (ev) =>
+          options?.onProgress?.({
+            ...ev,
+            note: ev.note ?? `Stage 1/2 (Reference Bible & Threads) · ${ev.model}`
+          }),
+        signal: options?.signal
+      }
+    );
 
-  const entities = mapRawEntities(stage1Parsed.entities, book);
-  const plotThreads = mapRawPlotThreads(stage1Parsed.plotThreads);
-  const chapterSummaries = stage1Parsed.chapterSummaries ?? [];
+    entities = mapRawEntities(stage1Parsed.entities, book);
+    plotThreads = mapRawPlotThreads(stage1Parsed.plotThreads);
+    chapterSummaries = stage1Parsed.chapterSummaries ?? [];
+  }
+
+  // Apply Stage 1's newly generated chapter summaries BEFORE Stage 2 runs so large books
+  // don't re-send 100% of the full manuscript twice to the Continuity Critics!
+  const { chapters: cachedChapters } = applyChapterSummariesToBook(book, chapterSummaries);
+  const bookWithFreshCache: BookProject = { ...book, chapters: cachedChapters };
 
   // Stage 2: Parallel Specialist Continuity Critics (Timeline/Math + Props/Spatial/Inventory)
-  const combinedEntities = [...entities, ...book.entities];
+  const combinedEntities = mergeChunkEntities(book.entities, entities);
   const { conflicts } = await runParallelContinuityCritics(
     config,
-    book,
+    bookWithFreshCache,
     combinedEntities,
     options,
     'Stage 2/2'

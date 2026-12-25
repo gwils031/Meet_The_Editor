@@ -1,4 +1,4 @@
-import { Archive, BookText, FileDown, FileText, FileUp, MessageSquareText, X } from 'lucide-react';
+import { Archive, BookOpen, BookText, FileDown, FileText, FileUp, MessageSquareText, X } from 'lucide-react';
 import { useRef, useState } from 'react';
 import { SUPPORTED_IMPORT_ACCEPT } from '../engine/manuscriptImport';
 
@@ -9,6 +9,7 @@ interface ExportModalProps {
   onClose: () => void;
   onExportCleanDocx: () => Promise<void>;
   onExportAnnotatedDocx: () => Promise<void>;
+  onExportEpub?: () => Promise<void>;
   onExportStyleSheet: () => void;
   onExportEditorialLetter?: () => void;
   onExportLibraryBackup?: () => void;
@@ -22,6 +23,7 @@ export function ExportModal({
   onClose,
   onExportCleanDocx,
   onExportAnnotatedDocx,
+  onExportEpub,
   onExportStyleSheet,
   onExportEditorialLetter,
   onExportLibraryBackup,
@@ -102,6 +104,25 @@ export function ExportModal({
             </div>
           </button>
 
+          {onExportEpub ? (
+            <button
+              type="button"
+              disabled={busy !== null}
+              onClick={() => void runAction('epub', onExportEpub)}
+              className="w-full text-left p-4 rounded-lg border border-[var(--border-hairline)] hover:border-[var(--border-strong)] hover:bg-[var(--hover)] transition-colors flex items-start gap-3.5 cursor-pointer disabled:opacity-50"
+            >
+              <BookOpen className="w-4 h-4 text-[var(--ink-primary)] mt-0.5 shrink-0" />
+              <div>
+                <p className="text-sm font-medium">
+                  {busy === 'epub' ? 'Building .epub…' : 'Export Ebook (.epub)'}
+                </p>
+                <p className="text-xs text-[var(--ink-secondary)] mt-0.5">
+                  Standards-compliant EPUB 3 with table of contents and chapter breaks for Kindle, Apple Books, or Kobo.
+                </p>
+              </div>
+            </button>
+          ) : null}
+
           {hasEditorialReview && onExportEditorialLetter ? (
             <button
               type="button"
@@ -175,7 +196,7 @@ export function ExportModal({
               <span>
                 {busy === 'import'
                   ? 'Importing manuscript…'
-                  : 'Import Manuscript (.docx, .pdf, .md, .txt, .rtf, .html)'}
+                  : 'Import Manuscript (.docx, .epub, .pdf, .md, .txt, .rtf, .html)'}
               </span>
             </button>
           </div>

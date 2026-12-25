@@ -147,7 +147,7 @@ export function BookshelfView({
               Drop manuscript to import
             </p>
             <p className="text-xs text-[var(--ink-secondary)] mt-2 font-mono-meta">
-              .docx · .pdf · .md · .txt · .rtf · .html
+              .docx · .epub · .pdf · .md · .txt · .rtf · .html
             </p>
           </div>
         </div>
@@ -242,7 +242,7 @@ export function BookshelfView({
                 Automatically splits chapters and prepares your Story Bible & editorial lenses
               </p>
               <p className="font-mono-meta text-[11px] text-[var(--ink-muted)] mt-4">
-                Supports .docx · .pdf · .md · .txt · .rtf · .html
+                Supports .docx · .epub · .pdf · .md · .txt · .rtf · .html
               </p>
             </button>
 
@@ -417,7 +417,7 @@ export function BookshelfView({
                   Import Manuscript
                 </span>
                 <span className="font-mono-meta text-[10px] text-[var(--ink-muted)]">
-                  .docx · .pdf · .md · .txt
+                  .docx · .epub · .pdf · .md · .txt
                 </span>
               </div>
               <div className="mt-3.5 px-0.5">

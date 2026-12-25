@@ -2,11 +2,12 @@ import mammoth from 'mammoth';
 import * as pdfjsLib from 'pdfjs-dist';
 import pdfWorkerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
 import type { BookProject, Chapter } from '../types';
+import { parseEpubArrayBuffer } from './epubIO';
 
 pdfjsLib.GlobalWorkerOptions.workerSrc = pdfWorkerUrl;
 
-export const SUPPORTED_IMPORT_ACCEPT = '.docx,.pdf,.txt,.md,.rtf,.html,.htm';
-export const SUPPORTED_IMPORT_EXTENSIONS = ['docx', 'pdf', 'txt', 'md', 'rtf', 'html', 'htm'];
+export const SUPPORTED_IMPORT_ACCEPT = '.docx,.epub,.pdf,.txt,.md,.rtf,.html,.htm';
+export const SUPPORTED_IMPORT_EXTENSIONS = ['docx', 'epub', 'pdf', 'txt', 'md', 'rtf', 'html', 'htm'];
 
 const NUMBER_WORDS =
   'one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety';
@@ -297,6 +298,10 @@ async function parsePdfToBlocks(file: File): Promise<ParsedBlock[]> {
     }
 
     flushPara(false);
+    // Yield periodically on large PDFs so the browser stays responsive
+    if (p % 5 === 0) {
+      await new Promise<void>((resolve) => setTimeout(resolve, 0));
+    }
   }
 
   return blocks;
@@ -366,33 +371,45 @@ function parseHtmlToBlocks(rawHtml: string): ParsedBlock[] {
 }
 
 /**
- * Universal Manuscript Importer: supports .docx, .pdf, .txt, .md, .rtf, and .html/.htm.
+ * Universal Manuscript Importer: supports .docx, .epub, .pdf, .txt, .md, .rtf, and .html/.htm.
  */
 export async function importManuscriptFile(file: File): Promise<BookProject> {
   const ext = file.name.split('.').pop()?.toLowerCase() ?? '';
-  let blocks: ParsedBlock[] = [];
-
-  if (ext === 'docx') {
-    blocks = await parseDocxToBlocks(file);
-  } else if (ext === 'pdf') {
-    blocks = await parsePdfToBlocks(file);
-  } else if (ext === 'rtf') {
-    blocks = parseRtfToBlocks(await file.text());
-  } else if (ext === 'html' || ext === 'htm') {
-    blocks = parseHtmlToBlocks(await file.text());
-  } else if (ext === 'txt' || ext === 'md') {
-    blocks = parsePlainOrMarkdownToBlocks(await file.text());
-  } else {
-    throw new Error(`Unsupported file type (.${ext}). Try .docx, .pdf, .md, .txt, .rtf, or .html.`);
-  }
-
   const fallbackTitle = toCleanTitleCase(
     file.name.replace(/\.[^.]+$/, '').replace(/[_-]+/g, ' ').trim() || 'Imported Manuscript'
   );
-  const { detectedBookTitle, detectedSubtitle, chapters } = splitBlocksIntoChapters(
-    blocks,
-    fallbackTitle
-  );
+
+  let detectedBookTitle = fallbackTitle;
+  let detectedSubtitle = 'Imported Manuscript';
+  let chapters: Chapter[] = [];
+
+  if (ext === 'epub') {
+    const parsed = await parseEpubArrayBuffer(await file.arrayBuffer(), fallbackTitle);
+    detectedBookTitle = parsed.detectedBookTitle;
+    detectedSubtitle = parsed.detectedSubtitle;
+    chapters = parsed.chapters;
+  } else {
+    let blocks: ParsedBlock[] = [];
+    if (ext === 'docx') {
+      blocks = await parseDocxToBlocks(file);
+    } else if (ext === 'pdf') {
+      blocks = await parsePdfToBlocks(file);
+    } else if (ext === 'rtf') {
+      blocks = parseRtfToBlocks(await file.text());
+    } else if (ext === 'html' || ext === 'htm') {
+      blocks = parseHtmlToBlocks(await file.text());
+    } else if (ext === 'txt' || ext === 'md') {
+      blocks = parsePlainOrMarkdownToBlocks(await file.text());
+    } else {
+      throw new Error(`Unsupported file type (.${ext}). Try .docx, .epub, .pdf, .md, .txt, .rtf, or .html.`);
+    }
+
+    const split = splitBlocksIntoChapters(blocks, fallbackTitle);
+    detectedBookTitle = split.detectedBookTitle;
+    detectedSubtitle = split.detectedSubtitle;
+    chapters = split.chapters;
+  }
+
   const totalWords = chapters.reduce((sum, ch) => sum + ch.wordCount, 0);
 
   return {

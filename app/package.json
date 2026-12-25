@@ -69,6 +69,7 @@
     "file-saver": "^2.0.5",
     "harper.js": "^3.2.0",
     "jsonrepair": "^3.15.0",
+    "jszip": "^3.10.2",
     "lucide-react": "^1.94.0",
     "mammoth": "^1.13.1",
     "pdfjs-dist": "^6.5.438",

@@ -1,16 +1,19 @@
-import type { LocalLinter } from 'harper.js';
+import type { Linter } from 'harper.js';
 import type { BookProject, Chapter, MechanicsAlert } from '../types';
 
-let linterPromise: Promise<LocalLinter> | null = null;
+let linterPromise: Promise<Linter> | null = null;
+let lastSyncedDictSig = '';
 
-async function getHarperLinter(): Promise<LocalLinter> {
+async function getHarperLinter(): Promise<Linter> {
   if (!linterPromise) {
     linterPromise = (async () => {
-      const [{ Dialect, LocalLinter: HarperLocalLinter }, { binaryInlined }] = await Promise.all([
+      const [{ Dialect, WorkerLinter, LocalLinter }, { binaryInlined }] = await Promise.all([
         import('harper.js'),
         import('harper.js/binaryInlined')
       ]);
-      const linter = new HarperLocalLinter({
+      // Prefer WorkerLinter so 27MB Rust WASM runs completely off the main UI thread
+      const LinterCtor = typeof Worker !== 'undefined' ? WorkerLinter : LocalLinter;
+      const linter = new LinterCtor({
         binary: binaryInlined,
         dialect: Dialect.American
       });
@@ -43,11 +46,8 @@ export async function lintChapterWithHarper(
   try {
     const linter = await getHarperLinter();
 
-    // Sync dialect (0 = American, 1 = British)
+    // Only re-sync dialect & custom dictionary to the worker when they actually change
     const targetDialect = book.settings.dialect === 'UK English' ? 1 : 0;
-    await linter.setDialect(targetDialect);
-
-    // Sync custom dictionary + Story Bible names so character/place names are never flagged
     const customWords = new Set<string>(book.settings.customDictionary);
     for (const ent of book.entities) {
       for (const token of [ent.name, ...ent.aliases]) {
@@ -57,9 +57,15 @@ export async function lintChapterWithHarper(
         }
       }
     }
-    await linter.clearWords();
-    if (customWords.size > 0) {
-      await linter.importWords(Array.from(customWords));
+    const sortedWords = Array.from(customWords).sort();
+    const dictSig = `${targetDialect}|${sortedWords.join(',')}`;
+    if (dictSig !== lastSyncedDictSig) {
+      await linter.setDialect(targetDialect);
+      await linter.clearWords();
+      if (sortedWords.length > 0) {
+        await linter.importWords(sortedWords);
+      }
+      lastSyncedDictSig = dictSig;
     }
 
     // Compute exact character offset ranges for each paragraph so every alert maps to its exact paragraph
@@ -95,7 +101,9 @@ export async function lintChapterWithHarper(
       const spanStart = lint.span().start;
       const paragraphIndex = findParaIndex(spanStart);
 
-      lint.free();
+      if (typeof lint.free === 'function') {
+        lint.free();
+      }
 
       if (!problem || problem.length > 80) continue;
       // Skip overly rigid capitalization/sentence-fragment nags on literary dialogue
